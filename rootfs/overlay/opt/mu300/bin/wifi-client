@@ -19,12 +19,11 @@
 #                                    station, so networks can be listed and joined from the menu; the hotspot
 #                                    comes back by itself if nothing is joined within 10 minutes
 #
-# The SC2355 radio does one thing at a time, and the switch only goes one way: the driver creates wlan0 in
-# station mode, hostapd turns it into an access point, and nothing turns it back - "iw set type" is refused
-# (Invalid argument) and deleting the interface takes a WCN power path that does not work on this board, after
-# which the radio stays dead until a reboot. So the mode is decided at boot: with a network saved here, this
-# script joins it before mu300-hotspot starts, and the hotspot is skipped while it holds the radio. Going the
-# other way (back to the hotspot) works without a reboot, because that direction is the one hostapd can do.
+# The SC2355 radio does one thing at a time: managed + AP <= 1 in its valid interface combinations. On the current
+# mainline kernel (6.18.60, U30 Air, measured 2026-12-08), "iw dev wlan0 set type managed" and the return through
+# hostapd both succeed without a reboot. Older driver paths needed a reboot; if prepare_station still finds an AP,
+# connect keeps the saved-network fallback below instead of risking the interface. A network saved here is joined
+# before mu300-hotspot starts, and the hotspot is skipped while the client holds the radio.
 #
 # WPA2 networks work, and so do WPA2/WPA3 mixed ones (as WPA2). WPA3-only (SAE) needs SAE from the driver as
 # well as from wpa_supplicant, and the SC2355's has none ("wpa_cli get_capability key_mgmt" leaves SAE out; the

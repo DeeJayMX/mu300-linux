@@ -26,8 +26,8 @@
 #                               start of the boot (OpenWrt's preinit, Ubuntu's mu300-fixups) until it is done
 #                               (mu300-post, mu300-boot-ok); after 3 minutes it ends by itself
 #   mu300-led settings          the settings (below) as one JSON object, with the lamps this device has
-#   mu300-led set KEY VALUE     change one setting (timeout, network, wifi, battery, *_brightness, boot, thermal) in
-#                               led.conf and show the LEDs by it at once; timeout default: the device's own again
+#   mu300-led set KEY VALUE     change one setting (timeout, network, wifi, battery, *_brightness, boot, thermal,
+#                               os_indicator) in led.conf and show the LEDs by it at once; timeout default: the device's own again
 #   mu300-led refresh           every LED again as the settings say
 # ZTE F50 (read from its Android): network = the PMIC's RGB LED, blue on 4G, white (its "green" channel) on 5G, red
 #   without service; Wi-Fi = the PMIC's keypad backlight sink ("keyboard-backlight"), at ZTE's 48 of 127, whichever
@@ -35,11 +35,13 @@
 #   battery  the PMIC's RGB LED: its "green" channel is white, red, blue. As ZTE's firmware (FINDINGS 151): white
 #            at 60 % and above, blue from 10 %, red below; steady on the battery, breathing while it charges (the
 #            PMIC's own curve, 2 s), steady white when full on the charger. On outside power no LED times out; below
-#            10 % on the battery the red one does not either. The heat alarm goes over it.
+#            10 % on the battery the red one does not either. The heat alarm goes over it. LED_OS_INDICATOR=1 forces
+#            blue on Ubuntu: steady from 40 %, blinking faster below it (delay 100 + capacity*25 ms), while the heat
+#            alarm keeps priority.
 #   network  as ZTE's firmware: the SIM in use, not the access technology (FINDINGS 154): white for slot 0, the
 #            nano-SIM (LDO VDDCAMA0), blue for slot 1, the built-in eSIM (a GPIO, net_blue), red without service
 #            (the PMIC's keypad backlight sink, "keyboard-backlight" under 5.4 and mainline); the slot is this boot's
-#            pin, /run/mu300/sim-slot (slot 1 only where it is supported: OpenWrt), so a live switch recolours it
+#            pin, /run/mu300/sim-slot (slot 1 only where it is supported: OpenWrt), so a live switch recolours it.
 #   Wi-Fi    as ZTE's firmware: white on 5 GHz (LDO VDDCAMA1), blue on 2.4 GHz (LDO VDDCAMA2) (FINDINGS 152)
 # The LDO ones are zte-ldo0..2 under mainline (leds-zte-ldo) and vddcama0..2_status of ZTE's zte_ldo_leds under
 # 5.4; the other GPIO LEDs in its device tree (net_red, net_green, net_white, pwr_green, wifi_*) light nothing,
@@ -59,6 +61,7 @@
 #   LED_THERMAL=siren|blink|off    the heat alarm: the siren (the default), the red alone blinking (the kernel's timer,
 #                                  200 ms, no process), or nothing. Only the light: thermal-guard decides when it is hot
 #                                  and what is done about it, and this script only reads its /run/mu300/thermal-alarm
+#   LED_OS_INDICATOR=0|1           U30 Air on Ubuntu: the battery symbol is blue, steady from 40 % and blinking faster below
 # Every write is best effort: the PMIC rejects a brightness write now and then (mobile-data), and a cosmetic
 # LED must never make a service fail.
 # The tick (FINDINGS 235): after each one this leaves $STATE/.tick-hint - every file what the next tick does depends on
@@ -113,7 +116,7 @@ BATTERY_LED=
 PSY=$R/sys/class/power_supply
 CONF=${MU300_LED_CONF:-/etc/mu300/led.conf}
 # led.conf in one read (no process: this runs at every tick); the last line of a key counts, a bad value is ignored
-TIMEOUT= ON_network=1 ON_wifi=1 ON_battery=1 PCT_network=100 PCT_wifi=100 PCT_battery=100 BOOT=0 THERMAL=siren
+TIMEOUT= ON_network=1 ON_wifi=1 ON_battery=1 PCT_network=100 PCT_wifi=100 PCT_battery=100 BOOT=0 THERMAL=siren OS_INDICATOR=0
 pct_ok() { case $1 in [1-9]|[1-9][0-9]|100) ;; *) return 1 ;; esac; }
 if [ -r "$CONF" ]; then
     while IFS='=' read -r k v || [ -n "$k" ]; do
@@ -127,6 +130,7 @@ if [ -r "$CONF" ]; then
             LED_BATTERY_BRIGHTNESS=*) ! pct_ok "$v" || PCT_battery=$v ;;
             LED_BOOT=[01]) BOOT=$v ;;
             LED_THERMAL=siren|LED_THERMAL=blink|LED_THERMAL=off) THERMAL=$v ;;
+            LED_OS_INDICATOR=[01]) OS_INDICATOR=$v ;;
         esac
     done < "$CONF"
 fi
@@ -286,6 +290,10 @@ battery_read() {
     [ -n "$_on" ] || case $_st in Charging|Full) _on=1 ;; *) _on=0 ;; esac
     if [ "$_cap" -ge 60 ]; then _col=green; elif [ "$_cap" -ge 10 ]; then _col=blue; else _col=red; fi
     _mode=steady; [ "$_on" = 1 ] && [ "$_st" = Charging ] && _mode=breathe
+    if [ "$OS_INDICATOR" = 1 ] && [ ! -e "$R/etc/openwrt_release" ]; then
+        _col=blue
+        [ "$_cap" -ge 40 ] || _mode="blink:$((100 + _cap * 25))"
+    fi
     _low=0; [ "$_on" = 0 ] && [ "$_cap" -lt 10 ] && _low=1
     _br="$_col $_mode $_low $_on"
 }
@@ -310,6 +318,9 @@ battery_show() {
         dim "$(battery_level $_c)"
         if [ "$_bw" = "$_c steady" ]; then write_level "sc27xx:$_c" "$DIM"
         elif [ "$_bw" = "$_c breathe" ]; then breathe "sc27xx:$_c" "$DIM"
+        elif case $_bw in "$_c blink:"*) true ;; *) false ;; esac; then
+            write "sc27xx:$_c" blink "${_bw##*:}"
+            echo "$DIM" > "$LEDS/sc27xx:$_c/brightness" 2>/dev/null
         else write "sc27xx:$_c" 0; fi
     done
     mkdir -p "$STATE" 2>/dev/null && echo "$_bw" > "$STATE/.battery-shown"
@@ -565,7 +576,7 @@ case "$1 ${2:-}" in
             "$d" "$lamps" "$dims" "$t" "$(if [ -n "$TIMEOUT_SET" ]; then printf false; else printf true; fi)" "$DEFAULT_TIMEOUT"
         printf '"network":%s,"network_brightness":%s,"wifi":%s,"wifi_brightness":%s,"battery":%s,"battery_brightness":%s,' \
             "$(jbool "$ON_network")" "$PCT_network" "$(jbool "$ON_wifi")" "$PCT_wifi" "$(jbool "$ON_battery")" "$PCT_battery"
-        printf '"boot":%s,"thermal":"%s"}\n' "$(jbool "$BOOT")" "$THERMAL" ;;
+        printf '"boot":%s,"thermal":"%s","os_indicator":%s}\n' "$(jbool "$BOOT")" "$THERMAL" "$(jbool "$OS_INDICATOR")" ;;
     "set "*)
         v=${3:-}
         case $2 in
@@ -576,11 +587,19 @@ case "$1 ${2:-}" in
                 k=LED_$(echo "$2" | tr a-z A-Z); pct_ok "$v" || v=bad ;;
             boot) k=LED_BOOT; case $v in 0|1) ;; *) v=bad ;; esac ;;
             thermal) k=LED_THERMAL; case $v in siren|blink|off) ;; *) v=bad ;; esac ;;
+            os_indicator) k=LED_OS_INDICATOR; case $v in 0|1) ;; *) v=bad ;; esac ;;
             *) echo "mu300-led set: no setting \"$2\" (timeout, network, wifi, battery, network_brightness," \
-                    "wifi_brightness, battery_brightness, boot, thermal)" >&2; exit 2 ;;
+                    "wifi_brightness, battery_brightness, boot, thermal, os_indicator)" >&2; exit 2 ;;
         esac
         [ "$v" != bad ] || { echo "mu300-led set $2: not a value for it: \"${3:-}\"" >&2; exit 2; }
         conf_set "$k" "$v" || { echo "mu300-led set: could not write $CONF" >&2; exit 1; }
+        if [ "$k" = LED_OS_INDICATOR ] && [ "$DEVICE" = u30air ]; then
+            if [ "$(sim_slot)" = 0 ]; then
+                rd "$STATE/$DATA5G"
+                [ "$v" = 1 ] && set_led "$DATA" 0
+            fi
+            exec "$0" battery
+        fi
         if [ "$k" = LED_TIMEOUT ]; then exec "$0" wake; fi   # (as the panels did: the new timeout from now)
         exec "$0" refresh ;;
     "refresh "*)

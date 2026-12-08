@@ -1,0 +1,480 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const number = (value, digits = 1) => value === null || value === undefined || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
+const text = (id, value) => { byId(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
+const qualityNames = { excellent: "Excellent", good: "Bon", fair: "Correct", weak: "Faible", "very weak": "Très faible", unknown: "Inconnu" };
+const operatorStates = { current: "Actuel", available: "Disponible", forbidden: "Interdit", unknown: "Inconnu" };
+
+function node(tag, className, value) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (value !== undefined) element.textContent = value;
+    return element;
+}
+
+function radioIcon() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M4 18v-4M9 18V9M14 18V5M19 18v-7");
+    svg.appendChild(path);
+    return svg;
+}
+
+function signalLevel(rsrp) {
+    const value = Number(rsrp);
+    if (rsrp === null || rsrp === undefined || !Number.isFinite(value)) return 0;
+    if (value >= -80) return 5;
+    if (value >= -90) return 4;
+    if (value >= -100) return 3;
+    if (value >= -110) return 2;
+    return 1;
+}
+
+function signalVisual(cell) {
+    const rsrp = Number(cell.rsrp);
+    const valid = cell.rsrp !== null && cell.rsrp !== undefined && Number.isFinite(rsrp);
+    const level = signalLevel(cell.rsrp);
+    const percent = valid ? Math.max(3, Math.min(100, (rsrp + 120) / 70 * 100)) : 0;
+    const container = node("div", "cell-signal");
+    const row = node("div", "signal-row");
+    const bars = node("div", "signal-bars");
+    bars.setAttribute("role", "img");
+    bars.setAttribute("aria-label", `Signal ${valid ? number(rsrp) : "inconnu"} dBm, ${level} barres sur 5`);
+    for (let index = 1; index <= 5; index += 1) {
+        const bar = node("span", index <= level ? "on" : "");
+        bar.style.setProperty("--bar-height", `${5 + index * 4}px`);
+        bars.appendChild(bar);
+    }
+    row.appendChild(bars);
+    const reading = node("div", "signal-reading");
+    reading.appendChild(node("strong", "", valid ? number(rsrp) : "—"));
+    reading.appendChild(node("span", "", "dBm"));
+    row.appendChild(reading);
+    container.appendChild(row);
+    const track = node("div", "signal-track");
+    const fill = node("span", "signal-fill");
+    fill.style.width = `${percent}%`;
+    track.appendChild(fill);
+    container.appendChild(track);
+    const axis = node("div", "signal-axis");
+    axis.appendChild(node("span", "", "−120 · faible"));
+    axis.appendChild(node("span", "", "−50 · excellent"));
+    container.appendChild(axis);
+    return container;
+}
+
+function cellCard(cell) {
+    const rat = cell.rat === "nr" ? "nr" : "lte";
+    const serving = cell.role === "serving";
+    const band = cell.band === null || cell.band === undefined ? (rat === "nr" ? "NR" : "LTE") : `${rat === "nr" ? "n" : "B"}${cell.band}`;
+    const card = node("article", `cell-card ${rat} ${serving ? "serving" : "neighbor"}`);
+    const top = node("div", "cell-top");
+    const type = node("div", "cell-type");
+    type.appendChild(node("span", "radio-icon")).appendChild(radioIcon());
+    type.appendChild(node("span", "cell-band", band));
+    const frequency = cell.frequency_mhz === null || cell.frequency_mhz === undefined ? "Fréquence inconnue" : `${number(cell.frequency_mhz)} MHz`;
+    type.appendChild(node("span", "cell-frequency", frequency));
+    top.appendChild(type);
+    top.appendChild(node("span", "cell-role", serving ? "Connectée" : "Voisine"));
+    card.appendChild(top);
+
+    const identity = node("div", "cell-pci");
+    identity.appendChild(node("strong", "", `PCI ${cell.pci ?? "—"}`));
+    identity.appendChild(document.createTextNode(`  ·  ${rat === "nr" ? "ARFCN" : "EARFCN"} ${cell.arfcn ?? "—"}`));
+    card.appendChild(identity);
+    card.appendChild(signalVisual(cell));
+
+    const metrics = node("div", "cell-metrics");
+    const values = [
+        ["RSRP", `${number(cell.rsrp)} dBm`],
+        ["RSRQ", `${number(cell.rsrq)} dB`],
+        ["SINR", `${number(cell.sinr)} dB`],
+    ];
+    values.forEach(([label, value]) => {
+        const item = node("span", "", label);
+        item.appendChild(node("strong", "", value));
+        metrics.appendChild(item);
+    });
+    card.appendChild(metrics);
+    card.appendChild(node("div", "cell-location", "Distance non calculée · Timing Advance indisponible"));
+    return card;
+}
+
+function renderCells(target, cells, emptyMessage) {
+    const container = byId(target);
+    if (!cells.length) {
+        container.replaceChildren(node("div", "empty-state", emptyMessage));
+        return;
+    }
+    container.replaceChildren(...cells.map(cellCard));
+}
+
+function renderOperators(operators) {
+    const info = operators || { state: "idle", items: [] };
+    const scanning = info.state === "scanning";
+    byId("scanButton").disabled = scanning;
+    byId("scanButton").classList.toggle("scanning", scanning);
+    text("scanLabel", scanning ? "Scan en cours…" : "Scanner les réseaux");
+    if (scanning) {
+        text("scanStatus", "Recherche des réseaux, sans modifier la sélection actuelle…");
+    } else if (info.state === "error") {
+        text("scanStatus", info.error || "Le scan a échoué.");
+    } else if (info.updated) {
+        text("scanStatus", `Mesure terminée à ${new Date(info.updated).toLocaleTimeString("fr-FR")}.`);
+    } else {
+        text("scanStatus", "Jusqu’à 99 secondes, sans changer d’opérateur.");
+    }
+
+    const statusRank = { current: 0, available: 1, unknown: 2, forbidden: 3 };
+    const grouped = new Map();
+    (info.items || []).forEach((operator) => {
+        const previous = grouped.get(operator.plmn);
+        if (!previous) {
+            grouped.set(operator.plmn, { ...operator, technologies: [operator.technology] });
+            return;
+        }
+        previous.technologies = [...new Set([...previous.technologies, operator.technology])];
+        if ((statusRank[operator.status] ?? 4) < (statusRank[previous.status] ?? 4)) previous.status = operator.status;
+    });
+    const items = [...grouped.values()].map((operator) => ({ ...operator, technology: operator.technologies.join(" · ") })).sort((a, b) =>
+        (statusRank[a.status] ?? 4) - (statusRank[b.status] ?? 4) || a.name.localeCompare(b.name, "fr"));
+    if (!items.length) {
+        byId("operatorList").replaceChildren(node("div", "empty-state compact-empty",
+            scanning ? "Le modem recherche les réseaux…" : "Aucun scan dans cette session."));
+        return;
+    }
+    const rows = items.map((operator) => {
+        const row = node("div", "operator-item");
+        const identity = node("div", "operator-name");
+        identity.appendChild(node("strong", "", operator.name));
+        identity.appendChild(node("span", "", `${operator.plmn} · ${operator.technology}`));
+        row.appendChild(identity);
+        row.appendChild(node("span", `operator-state ${operator.status}`, operatorStates[operator.status] || "Inconnu"));
+        return row;
+    });
+    byId("operatorList").replaceChildren(...rows);
+}
+
+function render(state) {
+    const network = state.network || {};
+    const signal = state.signal || {};
+    const cells = Array.isArray(state.cells) ? state.cells : [];
+    renderNrBands(network.nr_bands || {});
+    const serving = cells.filter((cell) => cell.role === "serving");
+    const neighbors = cells.filter((cell) => cell.role !== "serving").sort((a, b) => (b.rsrp ?? -999) - (a.rsrp ?? -999));
+
+    text("operator", network.operator || "Modem indisponible");
+    text("connection", network.connection || "—");
+    text("registered", network.registered ? "Enregistré sur le réseau" : "Aucun enregistrement radio");
+    text("plmn", `PLMN ${network.plmn || "—"}`);
+    text("selection", network.selection === "auto" ? "Automatique" : network.selection === "manual" ? "Manuelle" : "—");
+    text("savedMode", network.mode ? String(network.mode).toUpperCase() : "—");
+    text("endc", network.endc ? "Autorisé" : "Désactivé");
+    text("mobileIp", network.address || "—");
+    text("rsrp", number(signal.rsrp));
+    text("rsrq", number(signal.rsrq));
+    text("sinr", number(signal.sinr));
+    text("gaugeRsrp", number(signal.rsrp, 0));
+    text("quality", qualityNames[signal.quality] || "Signal");
+    const rsrp = Number(signal.rsrp);
+    const degrees = Number.isFinite(rsrp) ? Math.max(0, Math.min(360, (rsrp + 120) / 70 * 360)) : 0;
+    byId("signalGauge").style.setProperty("--signal", `${degrees}deg`);
+
+    text("servingCount", serving.length);
+    text("neighborCount", neighbors.length);
+    renderCells("servingCells", serving, network.registered ? "Aucune cellule active décodée." : "Aucune cellule connectée.");
+    renderCells("neighborCells", neighbors, "Aucune cellule voisine détectée.");
+
+    text("detailTechnology", network.connection || "—");
+    const lte = serving.find((cell) => cell.rat === "lte");
+    text("detailCell", lte && lte.cell_id ? lte.cell_id.toUpperCase() : "—");
+    text("detailTac", lte && lte.tac ? lte.tac : "—");
+    text("detailLocks", network.cell_locks && network.cell_locks.length ? network.cell_locks.join(", ") : "Aucun");
+    text("detailTailscale", state.tailscale && state.tailscale.ip ? state.tailscale.ip : "Indisponible");
+    text("lastUpdate", state.updated ? new Date(state.updated).toLocaleTimeString("fr-FR") : "—");
+    byId("tailscaleChip").classList.toggle("connected", Boolean(state.tailscale && state.tailscale.ip));
+    text("tailscaleLabel", state.tailscale && state.tailscale.ip ? "Tailscale actif" : "Tailscale");
+    byId("errorBanner").hidden = !state.error;
+    byId("errorBanner").textContent = state.error || "";
+    renderOperators(state.operators);
+    renderWifi(state.wifi || {}, state.wifi_client || {});
+}
+
+async function fetchState() {
+    try {
+        const response = await fetch("/api/state", { cache: "no-store" });
+        if (response.ok) render(await response.json());
+    } catch (_) {
+        // The SSE status already tells the user when the stream is reconnecting.
+    }
+}
+
+function connectEvents() {
+    if (!window.EventSource) {
+        setInterval(fetchState, 5000);
+        text("liveLabel", "Actualisation 5 s");
+        return;
+    }
+    const events = new EventSource("/events");
+    events.onopen = () => {
+        byId("liveChip").classList.add("connected");
+        text("liveLabel", "Temps réel");
+    };
+    events.addEventListener("radio", (event) => {
+        try { render(JSON.parse(event.data)); } catch (_) { /* Keep the last valid frame. */ }
+    });
+    events.onerror = () => {
+        byId("liveChip").classList.remove("connected");
+        text("liveLabel", "Reconnexion");
+    };
+}
+
+byId("scanButton").addEventListener("click", async () => {
+    byId("scanButton").disabled = true;
+    try {
+        const response = await fetch("/api/scan", { method: "POST", headers: { "Accept": "application/json" } });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Le scan n’a pas pu démarrer.");
+    } catch (error) {
+        byId("scanButton").disabled = false;
+        text("scanStatus", error.message);
+    }
+});
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) fetchState(); });
+fetchState();
+connectEvents();
+
+
+let currentWifi = {};
+let nrBandsDirty = false;
+let pendingNrBands = [];
+let wifiFormDirty = false;
+
+function showPage(name, updateHash = true) {
+    const page = byId(`page-${name}`);
+    if (!page) return;
+    document.querySelectorAll(".page").forEach((element) => {
+        const active = element === page;
+        element.hidden = !active;
+        element.classList.toggle("active", active);
+    });
+    document.querySelectorAll(".tab").forEach((tab) => {
+        const active = tab.dataset.page === name;
+        tab.classList.toggle("active", active);
+        if (active) tab.setAttribute("aria-current", "page");
+        else tab.removeAttribute("aria-current");
+    });
+    if (updateHash) history.replaceState(null, "", `#${name}`);
+}
+
+async function postJson(path, payload) {
+    const response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "La commande a échoué.");
+    return result;
+}
+
+function renderWifi(wifi, client) {
+    currentWifi = wifi;
+    const enabled = Boolean(wifi.enabled);
+    const clientMode = Boolean(wifi.client_mode);
+    const clientText = client && client.text ? client.text : "";
+    byId("wifiClientStatus").textContent = clientText;
+    byId("wifiPowerButton").hidden = clientMode;
+    byId("wifiLeaveButton").hidden = !clientMode;
+    byId("wifiForm").hidden = clientMode;
+    const clientNetwork = clientText.match(/^network\s+(.+)$/m);
+    const available = wifi.ok !== false;
+    text("wifiSsid", clientMode && clientNetwork ? clientNetwork[1] : wifi.ssid || "Hotspot indisponible");
+    text("wifiState", wifi.client_mode ? "Mode client" : enabled ? "Activé" : "Désactivé");
+    byId("wifiState").className = `wifi-state-badge ${enabled ? "on" : "off"}`;
+    text("wifiBand", wifi.band ? `${wifi.band} GHz` : "—");
+    text("wifiChannel", wifi.channel_live || wifi.channel || "—");
+    text("wifiSecurity", wifi.security ? String(wifi.security).toUpperCase() : "—");
+    const clients = Array.isArray(wifi.clients) ? wifi.clients : [];
+    text("wifiClientCount", clients.length);
+    byId("wifiPowerButton").textContent = enabled ? "Désactiver le hotspot" : "Activer le hotspot";
+    byId("wifiPowerButton").classList.toggle("off", enabled);
+    byId("wifiPowerButton").disabled = !available;
+    byId("wifiSaveButton").disabled = !available;
+    if (!wifiFormDirty) {
+        byId("wifiSsidInput").value = wifi.ssid || "";
+        byId("wifiBandInput").value = wifi.band === "2.4" ? "2.4" : "5";
+        byId("wifiHiddenInput").checked = Boolean(wifi.hidden);
+    }
+    if (!available) text("wifiMessage", wifi.error || "Le hotspot ne répond pas.");
+    if (!clients.length) {
+        byId("wifiClientList").replaceChildren(node("div", "empty-state compact-empty", "Aucun client connecté."));
+        return;
+    }
+    const rows = clients.map((client) => {
+        const row = node("div", "client-item");
+        row.appendChild(node("strong", "", client.name || "Appareil Wi-Fi"));
+        row.appendChild(node("span", "", client.ip ? `${client.ip} · ${client.mac}` : client.mac));
+        return row;
+    });
+    byId("wifiClientList").replaceChildren(...rows);
+}
+
+byId("wifiForm").addEventListener("input", () => { wifiFormDirty = true; });
+byId("wifiPowerButton").addEventListener("click", async () => {
+    const enabled = Boolean(currentWifi.enabled);
+    if (enabled && !window.confirm("Désactiver le hotspot ? Les appareils Wi-Fi seront déconnectés.")) return;
+    byId("wifiPowerButton").disabled = true;
+    text("wifiPowerMessage", enabled ? "Arrêt du hotspot…" : "Démarrage du hotspot…");
+    try {
+        await postJson("/api/wifi/power", { state: enabled ? "off" : "on" });
+        text("wifiPowerMessage", enabled ? "Commande d’arrêt envoyée." : "Commande de démarrage envoyée.");
+    } catch (error) {
+        text("wifiPowerMessage", error.message);
+    } finally {
+        byId("wifiPowerButton").disabled = false;
+        setTimeout(fetchState, 1500);
+    }
+});
+
+byId("wifiForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const request = {};
+    const ssid = byId("wifiSsidInput").value;
+    const password = byId("wifiPasswordInput").value;
+    const band = byId("wifiBandInput").value;
+    const hidden = byId("wifiHiddenInput").checked;
+    if (ssid !== (currentWifi.ssid || "")) request.ssid = ssid;
+    if (password) request.password = password;
+    if (band !== (currentWifi.band || "5")) request.band = band;
+    if (hidden !== Boolean(currentWifi.hidden)) request.hidden = hidden;
+    if (!Object.keys(request).length) {
+        text("wifiMessage", "Aucune modification à enregistrer.");
+        return;
+    }
+    if (!window.confirm("Enregistrer et redémarrer le hotspot ? Les clients Wi-Fi seront déconnectés.")) return;
+    byId("wifiSaveButton").disabled = true;
+    text("wifiMessage", "Enregistrement et redémarrage…");
+    try {
+        await postJson("/api/wifi/settings", request);
+        wifiFormDirty = false;
+        byId("wifiPasswordInput").value = "";
+        byId("wifiMessage").className = "form-message success";
+        text("wifiMessage", "Réglages enregistrés. Le hotspot redémarre.");
+    } catch (error) {
+        byId("wifiMessage").className = "form-message error";
+        text("wifiMessage", error.message);
+    } finally {
+        byId("wifiSaveButton").disabled = false;
+        setTimeout(fetchState, 2500);
+    }
+});
+
+document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => showPage(tab.dataset.page)));
+document.querySelectorAll("[data-page-link]").forEach((link) => link.addEventListener("click", (event) => {
+    event.preventDefault();
+    showPage(link.dataset.pageLink);
+}));
+window.addEventListener("hashchange", () => showPage(location.hash.slice(1), false));
+showPage(["radio", "networks", "wifi"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "radio", false);
+
+
+byId("wifiClientForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const ssid = byId("wifiClientSsid").value;
+    const password = byId("wifiClientPassword").value;
+    const open = byId("wifiClientOpen").checked;
+    if (!open && !password) {
+        text("wifiClientMessage", "Saisissez le mot de passe, ou indiquez que le réseau est ouvert.");
+        return;
+    }
+    if (!window.confirm("Rejoindre ce réseau maintenant ? Le hotspot sera arrêté pendant le mode client.")) return;
+    const request = { action: "join", ssid };
+    if (open) request.open = true;
+    else request.password = password;
+    byId("wifiClientButton").disabled = true;
+    text("wifiClientMessage", "Connexion au réseau…");
+    try {
+        await postJson("/api/wifi/client", request);
+        byId("wifiClientPassword").value = "";
+        text("wifiClientMessage", "Connexion lancée. La page se mettra à jour avec l’état du client.");
+    } catch (error) {
+        text("wifiClientMessage", error.message);
+    } finally {
+        byId("wifiClientButton").disabled = false;
+        setTimeout(fetchState, 2000);
+    }
+});
+
+byId("wifiLeaveButton").addEventListener("click", async () => {
+    byId("wifiLeaveButton").disabled = true;
+    text("wifiPowerMessage", "Retour au hotspot…");
+    try {
+        await postJson("/api/wifi/client", { action: "leave" });
+        text("wifiPowerMessage", "Le réseau client est quitté et le hotspot redémarre.");
+    } catch (error) {
+        text("wifiPowerMessage", error.message);
+    } finally {
+        byId("wifiLeaveButton").disabled = false;
+        setTimeout(fetchState, 2500);
+    }
+});
+
+
+let nrBandsAutomatic = true;
+let currentNrBandInfo = {};
+
+function renderNrBands(info) {
+    currentNrBandInfo = info;
+    const supported = [...new Set(Array.isArray(info.supported) ? info.supported : [])].sort((a, b) => a - b);
+    const locked = Array.isArray(info.locked) ? info.locked : [];
+    nrBandsAutomatic = locked.length === 0;
+    if (!nrBandsDirty) pendingNrBands = nrBandsAutomatic ? [...supported] : [...locked];
+    text("nrBandsStatus", nrBandsDirty ? "Sélection non appliquée" : nrBandsAutomatic ? "Toutes · automatique" : `Verrouillées : ${locked.map((band) => `n${band}`).join(" · ")}`);
+    byId("nrBandsApply").disabled = !nrBandsDirty;
+    const buttons = supported.map((band) => {
+        const selected = pendingNrBands.includes(band);
+        const button = node("button", `band-toggle${selected ? " selected" : ""}${locked.includes(band) ? " locked" : ""}`, `n${band}`);
+        button.type = "button";
+        button.setAttribute("aria-pressed", selected ? "true" : "false");
+        button.dataset.band = band;
+        button.title = selected ? `Désactiver n${band}` : `Activer n${band}`;
+        return button;
+    });
+    byId("nrBandToggles").replaceChildren(...buttons);
+}
+
+async function applyNrBands(bands) {
+    if (!window.confirm(bands.length ? `Autoriser seulement ${bands.map((band) => `n${band}`).join(", ")} ? La pile radio redémarrera.` : "Réactiver toutes les bandes NR automatiquement ? La pile radio redémarrera.")) return;
+    byId("nrBandsApply").disabled = true;
+    try {
+        await postJson("/api/radio/bands", { bands });
+        nrBandsDirty = false;
+    } catch (error) {
+        byId("errorBanner").hidden = false;
+        byId("errorBanner").textContent = error.message;
+        return;
+    }
+    setTimeout(fetchState, 4000);
+}
+
+byId("nrBandToggles").addEventListener("click", (event) => {
+    const button = event.target.closest(".band-toggle");
+    if (!button) return;
+    const band = Number(button.dataset.band);
+    if (!nrBandsDirty && nrBandsAutomatic) {
+        pendingNrBands = [band];
+    } else if (pendingNrBands.includes(band)) {
+        pendingNrBands = pendingNrBands.filter((value) => value !== band);
+    } else {
+        pendingNrBands = [...pendingNrBands, band].sort((a, b) => a - b);
+    }
+    nrBandsDirty = true;
+    renderNrBands(currentNrBandInfo);
+});
+byId("nrBandsApply").addEventListener("click", () => applyNrBands([...pendingNrBands]));
+byId("nrBandsAuto").addEventListener("click", () => applyNrBands([]));

@@ -3284,6 +3284,52 @@ class Led(ShellTest):
                 if slot is None:
                     self.assertFalse((self.root / 'run/mu300/sim-slot').exists())
 
+    def test_u30air_ubuntu_os_indicator(self):
+        """Ubuntu's battery symbol stays blue at every level, without changing the network LED or OpenWrt."""
+        for shell in self.each_shell():
+            self.reset()
+            self.sim(0, openwrt=False)
+            self.conf.write_text('LED_TIMEOUT=0\nLED_OS_INDICATOR=1\n')
+            self.led(shell, 'u30air', 'power', 'on')
+            self.led(shell, 'u30air', 'data', 'on')
+            s = self.state()
+            self.assertEqual((s['sc27xx:blue'], s['sc27xx:green'], s['sc27xx:red']), ('200', '0', '0'))
+            self.assertEqual((s['zte-ldo0'], s['net_blue'], s['keyboard-backlight']), ('255', '0', '0'))
+            o = json.loads(self.led(shell, 'u30air', 'settings').stdout)
+            self.assertTrue(o['os_indicator'])
+            self.led(shell, 'u30air', 'data', 'error')
+            s = self.state()
+            self.assertEqual((s['zte-ldo0'], s['net_blue'], s['keyboard-backlight']), ('0', '0', '255'))
+            self.assertEqual(s['sc27xx:blue'], '200')
+            self.led(shell, 'u30air', 'data', 'on')
+            self.assertEqual(self.led(shell, 'u30air', 'set', 'os_indicator', '0').returncode, 0)
+            s = self.state()
+            self.assertEqual((s['sc27xx:green'], s['sc27xx:blue']), ('120', '0'))
+            self.led(shell, 'u30air', 'set', 'os_indicator', '1')
+            self.assertEqual(self.state()['sc27xx:blue'], '200')
+            for capacity, delay in ((39, 1075), (20, 600), (5, 225)):
+                self.battery(capacity)
+                self.led(shell, 'u30air', 'battery')
+                led = self.root / 'sys/class/leds/sc27xx:blue'
+                self.assertEqual((led / 'trigger').read_text().strip(), 'timer')
+                self.assertEqual((led / 'delay_on').read_text().strip(), str(delay))
+                self.assertEqual((led / 'delay_off').read_text().strip(), str(delay))
+                self.assertEqual(self.state()['sc27xx:blue'], '200')
+            self.assertEqual(self.led(shell, 'u30air', 'set', 'os_indicator', 'bad').returncode, 2)
+            # OpenWrt keeps both the battery and the stock SIM colours when the Ubuntu setting is present.
+            self.reset()
+            self.sim(0, openwrt=True)
+            self.conf.write_text('LED_TIMEOUT=0\nLED_OS_INDICATOR=1\n')
+            self.led(shell, 'u30air', 'power', 'on')
+            self.led(shell, 'u30air', 'data', 'on')
+            s = self.state()
+            self.assertEqual((s['sc27xx:green'], s['sc27xx:blue']), ('120', '0'))
+            self.assertEqual((s['zte-ldo0'], s['net_blue']), ('255', '0'))
+            self.sim(1, openwrt=True)
+            self.led(shell, 'u30air', 'data', 'on')
+            s = self.state()
+            self.assertEqual((s['zte-ldo0'], s['net_blue']), ('0', '255'))
+
     def test_u30air_live_sim_switch_blinks_the_target(self):
         """mu300-sim-u30's live switch: the target card's colour blinks (the timer trigger) through the hang-up the
         switch causes; the dial on the new card shows it steady; once the switch is over, off/error count again."""

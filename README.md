@@ -1198,6 +1198,19 @@ sets the password you type (the Magisk zip's update keeps the old one unless a `
 **Never use OpenWrt's `sysupgrade` or flash OpenWrt firmware images here.** They are written for ordinary computers
 and would overwrite the device's storage. A normal `apk upgrade` is fine, except `kernel` and `kmod-*` packages.
 
+## U30 Air radio dashboard
+
+Ubuntu on the U30 Air can run a local, dependency-free web dashboard at `http://192.168.78.1:8080`. The
+`mu300-radio-dashboard` systemd service reports the operator, 4G/5G mode, RSRP/RSRQ/SINR, connected and neighbouring
+LTE/NR cells, their bands and frequencies in MHz, and pushes updates over Server-Sent Events. A manual operator scan,
+Wi-Fi hotspot/client controls and a multi-band NR lock toolbar use the checked `mu300-api` and `lock` adapters. No modem
+identifiers or Wi-Fi password are returned by the dashboard. Distances are shown as unavailable unless a trustworthy
+position/timing source exists.
+
+To share it only inside your tailnet, run `tailscale serve --bg http://192.168.78.1:8080`. Do not expose the service
+on the cellular interface. Sources live in `rootfs/overlay/opt/mu300/radio-dashboard/`; `tests/test_radio_dashboard.py`
+covers the captured reply parsers, JSON API, SSE stream and Wi-Fi/NR actions.
+
 ## For developers
 
 * [`docs/BUILD.md`](docs/BUILD.md) — build the kernel and images yourself (`kernel/build-all.sh` does it in one step).
