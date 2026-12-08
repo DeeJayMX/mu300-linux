@@ -211,6 +211,20 @@ def parse_cesq(text):
     return result
 
 
+def parse_cced_timing_advance(text):
+    match = re.search(r"\+CCED:\s*([^\r\n]+)", text)
+    if not match:
+        return None
+    fields = [field.strip() for field in match.group(1).split(",")]
+    if len(fields) != 8:
+        return None
+    try:
+        timing_advance = int(fields[7])
+    except ValueError:
+        return None
+    return timing_advance if 0 <= timing_advance <= 1282 else None
+
+
 def parse_lte_serving(text):
     parts = engineering_parts(text)
     if len(parts) < 5:
@@ -357,6 +371,7 @@ class RadioCollector:
         nr_text = self.runner("AT+SPENGMD=0,14,1")
         lte_neighbors_text = self.runner("AT+SPENGMD=0,6,6")
         nr_neighbors_text = self.runner("AT+SPQ5GNCELLEX")
+        cced_text = self.runner("AT+CCED=0,1")
 
         cops = parse_cops(cops_text) or {
             "selection": None, "plmn": None, "operator": "Modem indisponible",
@@ -366,9 +381,13 @@ class RadioCollector:
         registration5 = parse_registration(c5greg_text, "C5GREG")
         lte = parse_lte_serving(lte_text)
         nr = parse_nr_serving(nr_text)
+        timing_advance = parse_cced_timing_advance(cced_text)
         if lte and registration:
             lte["cell_id"] = registration["cell_id"]
             lte["tac"] = registration["tac"]
+        if lte and timing_advance is not None:
+            lte["timing_advance"] = timing_advance
+            lte["distance_km"] = round(timing_advance * 0.078125, 3)
         cells = [cell for cell in (nr, lte) if cell]
         seen = {(cell["rat"], cell["arfcn"], cell["pci"]) for cell in cells}
         for cell in parse_nr_neighbors(nr_neighbors_text) + parse_lte_neighbors(lte_neighbors_text):
@@ -430,8 +449,15 @@ class RadioCollector:
             "signal": signal,
             "cells": cells,
             "location": {
-                "available": False,
-                "message": "Distance indisponible : aucun Timing Advance exploitable ni coordonnées des antennes. Le RSRP seul ne donne pas une distance fiable.",
+                "available": lte is not None and timing_advance is not None,
+                "timing_advance": timing_advance if lte is not None else None,
+                "distance_m": round(timing_advance * 78.125) if lte is not None and timing_advance is not None else None,
+                "resolution_m": 78.125,
+                "message": (
+                    "Distance estimée jusqu’à la cellule LTE d’après son Timing Advance. "
+                    "Pas de quantification : 78,125 m ; ce n’est ni une position GPS ni une distance vers la cellule NR."
+                ) if lte is not None and timing_advance is not None else
+                "Timing Advance LTE actuellement indisponible. Le RSRP seul ne donne pas une distance fiable.",
             },
             "tailscale": {"ip": tailscale or None},
             "wifi": wifi,

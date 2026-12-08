@@ -1204,8 +1204,9 @@ Ubuntu on the U30 Air can run a local, dependency-free web dashboard at `http://
 `mu300-radio-dashboard` systemd service reports the operator, 4G/5G mode, RSRP/RSRQ/SINR, connected and neighbouring
 LTE/NR cells, their bands and frequencies in MHz, and pushes updates over Server-Sent Events. A manual operator scan,
 Wi-Fi hotspot/client controls and a multi-band NR lock toolbar use the checked `mu300-api` and `lock` adapters. No modem
-identifiers or Wi-Fi password are returned by the dashboard. Distances are shown as unavailable unless a trustworthy
-position/timing source exists.
+identifiers or Wi-Fi password are returned by the dashboard. On LTE and 5G NSA, the eighth `AT+CCED=0,1` field
+provides the LTE Timing Advance. The dashboard shows its raw value and an estimated distance to the LTE anchor using
+78.125 metres per step; this is not a GPS position or a measurement to the NR cell. Other cells show no distance.
 
 To share it only inside your tailnet, run `tailscale serve --bg http://192.168.78.1:8080`. Do not expose the service
 on the cellular interface. Sources live in `rootfs/overlay/opt/mu300/radio-dashboard/`; `tests/test_radio_dashboard.py`

@@ -99,7 +99,13 @@ function cellCard(cell) {
         metrics.appendChild(item);
     });
     card.appendChild(metrics);
-    card.appendChild(node("div", "cell-location", "Distance non calculée · Timing Advance indisponible"));
+    let location = "Distance indisponible · pas de Timing Advance pour cette cellule";
+    if (cell.timing_advance !== null && cell.timing_advance !== undefined && cell.distance_km !== null && cell.distance_km !== undefined) {
+        location = `TA ${cell.timing_advance} · ≈ ${number(cell.distance_km, 2)} km · pas de 78 m`;
+    } else if (rat === "nr") {
+        location = "TA mesuré sur l’ancre LTE · distance NR indisponible";
+    }
+    card.appendChild(node("div", "cell-location", location));
     return card;
 }
 
@@ -193,6 +199,10 @@ function render(state) {
     text("detailCell", lte && lte.cell_id ? lte.cell_id.toUpperCase() : "—");
     text("detailTac", lte && lte.tac ? lte.tac : "—");
     text("detailLocks", network.cell_locks && network.cell_locks.length ? network.cell_locks.join(", ") : "Aucun");
+    const location = state.location || {};
+    text("locationValue", location.available ? `≈ ${number(location.distance_m / 1000, 2)} km · TA ${location.timing_advance}` : "Timing Advance indisponible");
+    text("locationMessage", location.message || "Aucune mesure de distance disponible.");
+    text("detailTimingAdvance", location.available ? `${location.timing_advance} · ≈ ${location.distance_m} m` : "—");
     text("detailTailscale", state.tailscale && state.tailscale.ip ? state.tailscale.ip : "Indisponible");
     text("lastUpdate", state.updated ? new Date(state.updated).toLocaleTimeString("fr-FR") : "—");
     byId("tailscaleChip").classList.toggle("connected", Boolean(state.tailscale && state.tailscale.ip));

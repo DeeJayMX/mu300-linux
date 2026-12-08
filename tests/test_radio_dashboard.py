@@ -84,6 +84,13 @@ class Parsing(unittest.TestCase):
         self.assertEqual(dashboard.parse_cesq("+CESQ: 99,99,255,255,23,55,255,255,255"),
                          {"rsrp": -85, "rsrq": -8.0})
 
+    def test_cced_timing_advance(self):
+        self.assertEqual(dashboard.parse_cced_timing_advance("+CCED: 208,01,792,26228230,0,6400,81,27\nOK\n"), 27)
+        self.assertEqual(dashboard.parse_cced_timing_advance("+CCED: 208,01,790,25478145,0,3000,24,0\nOK\n"), 0)
+        self.assertIsNone(dashboard.parse_cced_timing_advance("+CCED: 81,27\nOK\n"))
+        self.assertIsNone(dashboard.parse_cced_timing_advance("+CCED: 208,01,790,25478145,0,3000,24,65535\nOK\n"))
+        self.assertIsNone(dashboard.parse_cced_timing_advance("ERROR\n"))
+
     def test_complete_snapshot(self):
         answers = {
             "AT+COPS?": '+COPS: 0,2,"20801",13\nOK\n',
@@ -94,6 +101,7 @@ class Parsing(unittest.TestCase):
             "AT+SPENGMD=0,14,1": NR_SERVING,
             "AT+SPENGMD=0,6,6": LTE_NEIGHBORS,
             "AT+SPQ5GNCELLEX": NR_NEIGHBORS,
+            "AT+CCED=0,1": "+CCED: 208,01,792,26228230,0,6400,81,27\nOK\n",
         }
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "lock.json"
@@ -112,8 +120,12 @@ class Parsing(unittest.TestCase):
         self.assertEqual(len(state["cells"]), 5)
         self.assertEqual(next(c["frequency_mhz"] for c in state["cells"] if c["role"] == "serving" and c["rat"] == "nr"), 3756.0)
         self.assertEqual(next(c["frequency_mhz"] for c in state["cells"] if c["role"] == "serving" and c["rat"] == "lte"), 2645.0)
-        self.assertFalse(state["location"]["available"])
-        self.assertTrue(all(cell["distance_km"] is None for cell in state["cells"]))
+        self.assertTrue(state["location"]["available"])
+        self.assertEqual(state["location"]["timing_advance"], 27)
+        self.assertEqual(state["location"]["distance_m"], 2109)
+        lte_state = next(c for c in state["cells"] if c["role"] == "serving" and c["rat"] == "lte")
+        self.assertEqual((lte_state["timing_advance"], lte_state["distance_km"]), (27, 2.109))
+        self.assertTrue(all(cell["distance_km"] is None for cell in state["cells"] if cell is not lte_state))
 
 
 class Http(unittest.TestCase):

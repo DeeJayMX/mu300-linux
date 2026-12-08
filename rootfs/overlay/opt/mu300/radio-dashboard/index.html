@@ -118,8 +118,8 @@
                             <div class="location-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></div>
                             <p class="eyebrow">GÉOLOCALISATION</p>
                             <h2>Distance aux antennes</h2>
-                            <p class="location-value">Non calculable actuellement</p>
-                            <p class="section-description">Le modem n’expose pas de Timing Advance exploitable et les coordonnées des antennes sont inconnues. Le RSRP seul ne donne pas une distance fiable.</p>
+                            <p class="location-value" id="locationValue">Lecture du Timing Advance…</p>
+                            <p class="section-description" id="locationMessage">La distance LTE sera estimée à partir du Timing Advance, sans GPS.</p>
                         </section>
                         <section class="panel side-panel">
                             <p class="eyebrow">SYSTÈME</p><h2>Détails de la liaison</h2>
@@ -128,6 +128,7 @@
                                 <div><dt>Identifiant LTE</dt><dd id="detailCell">—</dd></div>
                                 <div><dt>Zone de suivi</dt><dd id="detailTac">—</dd></div>
                                 <div><dt>Verrous de cellule</dt><dd id="detailLocks">Aucun</dd></div>
+                                <div><dt>Timing Advance LTE</dt><dd id="detailTimingAdvance">—</dd></div>
                                 <div><dt>Tailscale</dt><dd id="detailTailscale">—</dd></div>
                                 <div><dt>Dernière mesure</dt><dd id="lastUpdate">—</dd></div>
                             </dl>
