@@ -5,6 +5,11 @@ const number = (value, digits = 1) => value === null || value === undefined || N
 const text = (id, value) => { byId(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
 const qualityNames = { excellent: "Excellent", good: "Bon", fair: "Correct", weak: "Faible", "very weak": "Très faible", unknown: "Inconnu" };
 const operatorStates = { current: "Actuel", available: "Disponible", forbidden: "Interdit", unknown: "Inconnu" };
+const qciNames = {
+    1: "GBR · voix temps réel", 2: "GBR · vidéo temps réel", 3: "GBR · jeux en ligne",
+    4: "GBR · streaming vidéo", 5: "Non-GBR · signalisation IMS", 6: "Non-GBR · priorité 6",
+    7: "Non-GBR · priorité 7", 8: "Non-GBR · trafic standard", 9: "Non-GBR · priorité 9",
+};
 
 function node(tag, className, value) {
     const element = document.createElement(tag);
@@ -66,6 +71,13 @@ function signalVisual(cell) {
     return container;
 }
 
+function bandwidthLabel(cell) {
+    if (Array.isArray(cell?.bandwidths_mhz) && cell.bandwidths_mhz.length) {
+        return `${cell.bandwidths_mhz.map((value) => number(value, Number.isInteger(value) ? 0 : 1)).join(" + ")} MHz`;
+    }
+    return cell?.bandwidth_mhz === null || cell?.bandwidth_mhz === undefined ? "—" : `${number(cell.bandwidth_mhz, 0)} MHz`;
+}
+
 function cellCard(cell) {
     const rat = cell.rat === "nr" ? "nr" : "lte";
     const serving = cell.role === "serving";
@@ -84,6 +96,7 @@ function cellCard(cell) {
     const identity = node("div", "cell-pci");
     identity.appendChild(node("strong", "", `PCI ${cell.pci ?? "—"}`));
     identity.appendChild(document.createTextNode(`  ·  ${rat === "nr" ? "ARFCN" : "EARFCN"} ${cell.arfcn ?? "—"}`));
+    if (bandwidthLabel(cell) !== "—") identity.appendChild(node("span", "cell-bandwidth", bandwidthLabel(cell)));
     card.appendChild(identity);
     card.appendChild(signalVisual(cell));
 
@@ -99,6 +112,14 @@ function cellCard(cell) {
         metrics.appendChild(item);
     });
     card.appendChild(metrics);
+    if (serving) {
+        const mcs = cell.dl_mcs !== null && cell.dl_mcs !== undefined || cell.ul_mcs !== null && cell.ul_mcs !== undefined;
+        const bler = cell.dl_bler !== null && cell.dl_bler !== undefined || cell.ul_bler !== null && cell.ul_bler !== undefined;
+        if (mcs || bler) {
+            card.appendChild(node("div", "cell-phy",
+                `MCS ↓ ${cell.dl_mcs ?? "—"} · ↑ ${cell.ul_mcs ?? "—"}   /   BLER ↓ ${number(cell.dl_bler, 2)} % · ↑ ${number(cell.ul_bler, 2)} %`));
+        }
+    }
     let location = "Distance indisponible · pas de Timing Advance pour cette cellule";
     if (cell.timing_advance !== null && cell.timing_advance !== undefined && cell.distance_km !== null && cell.distance_km !== undefined) {
         location = `TA ${cell.timing_advance} · ≈ ${number(cell.distance_km, 2)} km · pas de 78 m`;
@@ -164,6 +185,79 @@ function renderOperators(operators) {
     byId("operatorList").replaceChildren(...rows);
 }
 
+function renderHistogram(id, labelId, values) {
+    const container = byId(id);
+    if (!Array.isArray(values) || !values.length || !values.some((value) => value > 0)) {
+        container.replaceChildren(node("div", "empty-state compact-empty", "Aucune distribution reçue"));
+        text(labelId, "Indisponible");
+        return;
+    }
+    const total = values.reduce((sum, value) => sum + value, 0);
+    const peak = Math.max(...values);
+    const dominant = values.indexOf(peak);
+    const plot = node("div", "histogram-plot");
+    plot.setAttribute("role", "img");
+    plot.setAttribute("aria-label", `Distribution MCS, indice dominant ${dominant}, ${total} blocs`);
+    values.forEach((value, index) => {
+        const bar = node("span", `histogram-bar${index === dominant ? " dominant" : ""}${value === 0 ? " zero" : ""}`);
+        bar.style.height = `${value === 0 ? 2 : Math.max(7, value / peak * 100)}%`;
+        bar.title = `MCS ${index} · ${value} blocs · ${number(value / total * 100, 1)} %`;
+        plot.appendChild(bar);
+    });
+    const axis = node("div", "histogram-axis");
+    axis.appendChild(node("span", "", "MCS 0"));
+    axis.appendChild(node("span", "", `${total} blocs`));
+    axis.appendChild(node("span", "", `MCS ${values.length - 1}`));
+    container.replaceChildren(plot, axis);
+    text(labelId, `Dominant : MCS ${dominant}`);
+}
+
+function renderMcsScale(trackId, valueId, value) {
+    const valid = Number.isInteger(value) && value >= 0 && value <= 31;
+    text(valueId, valid ? `MCS ${value}` : "—");
+    byId(trackId).querySelector("span").style.width = valid ? `${(value + 1) / 32 * 100}%` : "0";
+}
+
+function ambrLabel(mbps, rawKbps) {
+    if (mbps !== null && mbps !== undefined) return `${number(mbps, 1)} Mbit/s`;
+    return rawKbps === 4294000 ? "Plafond du modem" : "—";
+}
+
+function renderDiagnostics(cells, bearer) {
+    const lte = cells.find((cell) => cell.role === "serving" && cell.rat === "lte");
+    const nr = cells.find((cell) => cell.role === "serving" && cell.rat === "nr");
+    text("diagLteTitle", lte ? `LTE · PCI ${lte.pci ?? "—"}` : "LTE · couche physique");
+    text("diagLteBand", lte ? `B${lte.band ?? "—"}` : "—");
+    text("diagLteSinr", lte ? `${number(lte.sinr)} dB` : "—");
+    text("diagLteBandwidth", lte ? bandwidthLabel(lte) : "—");
+    text("diagLteMcs", lte ? `↓ ${lte.dl_mcs ?? "—"} · ↑ ${lte.ul_mcs ?? "—"}` : "—");
+    text("diagLteBler", lte ? `↓ ${number(lte.dl_bler, 2)} % · ↑ ${number(lte.ul_bler, 2)} %` : "—");
+    renderHistogram("lteDlHistogram", "lteDlMcsLabel", lte?.dl_mcs_histogram);
+    renderHistogram("lteUlHistogram", "lteUlMcsLabel", lte?.ul_mcs_histogram);
+
+    text("diagNrTitle", nr ? `NR · PCI ${nr.pci ?? "—"}` : "NR · couche physique");
+    text("diagNrBand", nr ? `n${nr.band ?? "—"}` : "—");
+    text("diagNrSinr", nr ? `${number(nr.sinr)} dB` : "—");
+    text("diagNrBandwidth", nr ? bandwidthLabel(nr) : "—");
+    text("diagNrBler", nr ? `↓ ${number(nr.dl_bler, 2)} % · ↑ ${number(nr.ul_bler, 2)} %` : "—");
+    text("diagNrIdentity", nr ? `${nr.arfcn ?? "—"} / ${nr.pci ?? "—"}` : "—");
+    renderMcsScale("nrDlMcsTrack", "nrDlMcsValue", nr?.dl_mcs);
+    renderMcsScale("nrUlMcsTrack", "nrUlMcsValue", nr?.ul_mcs);
+
+    text("bearerCid", bearer ? `CID ${bearer.cid}` : "CID —");
+    text("bearerQci", bearer?.qci ?? "—");
+    text("bearerQciLabel", bearer ? qciNames[bearer.qci] || "Classe non documentée" : "Bearer actif indisponible");
+    text("bearerDownlink", bearer ? ambrLabel(bearer.dl_mbps, bearer.raw_dl_kbps) : "—");
+    text("bearerUplink", bearer ? ambrLabel(bearer.ul_mbps, bearer.raw_ul_kbps) : "—");
+    text("bearerNote", bearer && (bearer.raw_dl_kbps === 4294000 || bearer.raw_ul_kbps === 4294000)
+        ? "Le modem renvoie 4 294 000 kbit/s : c’est sa valeur plafond, sans limite exploitable à afficher. Ce n’est ni un débit mesuré ni un débit garanti."
+        : "QCI et AMBR décrivent le bearer de données actif. L’AMBR est une limite contractuelle annoncée, jamais le débit constaté.");
+    text("diagEci", lte?.cell_id ? lte.cell_id.toUpperCase() : "—");
+    text("diagEnodeb", lte?.enodeb_id ?? "—");
+    text("diagSector", lte?.sector_id ?? "—");
+    text("diagTac", lte?.tac || "—");
+}
+
 function render(state) {
     const network = state.network || {};
     const signal = state.signal || {};
@@ -192,6 +286,7 @@ function render(state) {
     text("neighborCount", neighbors.length);
     renderCells("servingCells", serving, network.registered ? "Aucune cellule active décodée." : "Aucune cellule connectée.");
     renderCells("neighborCells", neighbors, "Aucune cellule voisine détectée.");
+    renderDiagnostics(cells, state.bearer);
 
     text("detailTechnology", network.connection || "—");
     const lte = serving.find((cell) => cell.rat === "lte");
@@ -392,7 +487,7 @@ document.querySelectorAll("[data-page-link]").forEach((link) => link.addEventLis
     showPage(link.dataset.pageLink);
 }));
 window.addEventListener("hashchange", () => showPage(location.hash.slice(1), false));
-showPage(["radio", "networks", "wifi"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "radio", false);
+showPage(["radio", "diagnostics", "networks", "wifi"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "radio", false);
 
 
 byId("wifiClientForm").addEventListener("submit", async (event) => {

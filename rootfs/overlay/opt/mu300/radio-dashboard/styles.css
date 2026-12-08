@@ -396,3 +396,50 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 620; letter-spacing: -.02em
 .client-mode-section { margin-top: 26px; padding-top: 24px; border-top: 1px solid var(--line); }
 .client-mode-section h2 { font-size: 16px; }
 .client-mode-section form { display: grid; gap: 16px; }
+
+.cell-pci { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.cell-bandwidth { margin-left: auto; color: var(--accent); font-family: Inter, "Segoe UI", sans-serif; font-size: 10px; }
+.cell-phy { margin: 12px 0 2px; color: var(--muted); font-family: Consolas, monospace; font-size: 10px; line-height: 1.5; }
+.diagnostic-layout { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; align-items: start; }
+.diagnostic-panel { min-width: 0; padding: 25px; }
+.diagnostic-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.diagnostic-metrics > div { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 11px; background: rgba(7, 12, 19, .42); }
+.diagnostic-metrics span { display: block; margin-bottom: 7px; color: var(--faint); font-size: 9px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
+.diagnostic-metrics strong { display: block; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
+.histogram-block { margin-top: 23px; }
+.histogram-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.histogram-heading strong { font-size: 11px; font-weight: 600; }
+.histogram-heading span { color: var(--muted); font-size: 10px; }
+.histogram-plot { height: 112px; display: flex; align-items: flex-end; gap: 3px; padding: 10px 10px 0; border-bottom: 1px solid var(--line); background: linear-gradient(to top, rgba(116, 240, 213, .025), transparent); }
+.histogram-bar { flex: 1 1 0; min-width: 2px; border-radius: 3px 3px 0 0; background: rgba(140, 154, 173, .25); }
+.histogram-bar.dominant { background: linear-gradient(to top, var(--accent-strong), #a5f9e8); box-shadow: 0 0 12px rgba(116, 240, 213, .18); }
+.histogram-bar.zero { height: 2px !important; background: #253244; }
+.histogram-axis, .mcs-axis { display: flex; justify-content: space-between; gap: 8px; margin-top: 7px; color: var(--faint); font-size: 9px; }
+.histogram .empty-state { display: grid; place-items: center; min-height: 105px; }
+.diagnostic-footnote { margin: 22px 0 0; color: var(--faint); font-size: 10px; line-height: 1.6; }
+.mcs-live { margin: 30px 0; }
+.mcs-live-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; color: var(--muted); font-size: 11px; }
+.mcs-live-heading strong { color: var(--text); font-size: 16px; font-weight: 600; }
+.mcs-track { height: 12px; overflow: hidden; border-radius: 999px; background: #202c3c; }
+.mcs-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #6854ba, var(--violet)); transition: width .45s ease; }
+.qci-reading { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 0 16px; margin: 24px 0; padding: 20px; border: 1px solid rgba(116, 240, 213, .18); border-radius: 14px; background: rgba(116, 240, 213, .045); }
+.qci-reading > span { color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.qci-reading strong { font-size: 38px; font-weight: 650; line-height: 1; }
+.qci-reading small { grid-column: 1 / -1; margin-top: 10px; color: var(--muted); font-size: 11px; }
+.diagnostic-details { margin-top: 0; }
+.diagnostic-details div { padding: 12px 0; }
+.bearer-panel .section-description { margin-top: 22px; font-size: 11px; }
+.diagnostic-source { padding: 14px; border: 1px solid var(--line); border-radius: 11px; color: var(--faint); font-size: 10px; line-height: 1.6; }
+@media (min-width: 1400px) and (min-height: 800px) {
+    .diagnostic-layout { height: 100%; }
+    .diagnostic-panel { height: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: #2c3b4e transparent; }
+}
+@media (max-width: 1100px) {
+    .diagnostic-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bearer-panel { grid-column: 1 / -1; }
+}
+@media (max-width: 700px) {
+    .diagnostic-layout { grid-template-columns: 1fr; gap: 14px; }
+    .bearer-panel { grid-column: auto; }
+    .diagnostic-panel { padding: 21px 18px; }
+}

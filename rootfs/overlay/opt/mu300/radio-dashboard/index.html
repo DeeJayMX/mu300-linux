@@ -23,6 +23,7 @@
             </a>
             <nav class="tabs" aria-label="Sections du dashboard">
                 <button class="tab active" type="button" data-page="radio" aria-current="page">Radio</button>
+                <button class="tab" type="button" data-page="diagnostics">Diagnostic</button>
                 <button class="tab" type="button" data-page="networks">Réseaux</button>
                 <button class="tab" type="button" data-page="wifi">Wi-Fi</button>
             </nav>
@@ -97,6 +98,72 @@
                         </div>
                         <p class="section-description">Fréquence et réception de chaque cellule détectée, triées par RSRP.</p>
                         <div class="cell-grid neighbors" id="neighborCells"><div class="empty-state">Aucune mesure pour le moment.</div></div>
+                    </section>
+                </div>
+            </section>
+
+            <section class="page" id="page-diagnostics" aria-label="Diagnostic radio" hidden>
+                <div class="diagnostic-layout">
+                    <section class="panel diagnostic-panel">
+                        <div class="section-heading compact">
+                            <div><p class="eyebrow">ANCRE 4G</p><h2 id="diagLteTitle">LTE · couche physique</h2></div>
+                            <span class="count-badge" id="diagLteBand">—</span>
+                        </div>
+                        <div class="diagnostic-metrics">
+                            <div><span>SINR</span><strong id="diagLteSinr">—</strong></div>
+                            <div><span>Largeur</span><strong id="diagLteBandwidth">—</strong></div>
+                            <div><span>MCS ↓ / ↑</span><strong id="diagLteMcs">—</strong></div>
+                            <div><span>BLER ↓ / ↑</span><strong id="diagLteBler">—</strong></div>
+                        </div>
+                        <div class="histogram-block">
+                            <div class="histogram-heading"><strong>MCS descendant</strong><span id="lteDlMcsLabel">Aucune distribution</span></div>
+                            <div class="histogram" id="lteDlHistogram"></div>
+                        </div>
+                        <div class="histogram-block">
+                            <div class="histogram-heading"><strong>MCS montant</strong><span id="lteUlMcsLabel">Aucune distribution</span></div>
+                            <div class="histogram" id="lteUlHistogram"></div>
+                        </div>
+                        <p class="diagnostic-footnote">Chaque barre compte les blocs reçus ou émis à un indice MCS. L’indice dominant est surligné ; une distribution vide reste « indisponible », pas zéro.</p>
+                    </section>
+                    <section class="panel diagnostic-panel">
+                        <div class="section-heading compact">
+                            <div><p class="eyebrow">LIAISON 5G</p><h2 id="diagNrTitle">NR · couche physique</h2></div>
+                            <span class="count-badge" id="diagNrBand">—</span>
+                        </div>
+                        <div class="diagnostic-metrics">
+                            <div><span>SINR</span><strong id="diagNrSinr">—</strong></div>
+                            <div><span>Largeur</span><strong id="diagNrBandwidth">—</strong></div>
+                            <div><span>BLER ↓ / ↑</span><strong id="diagNrBler">—</strong></div>
+                            <div><span>ARFCN / PCI</span><strong id="diagNrIdentity">—</strong></div>
+                        </div>
+                        <div class="mcs-live">
+                            <div class="mcs-live-heading"><span>MCS descendant instantané</span><strong id="nrDlMcsValue">—</strong></div>
+                            <div class="mcs-track" id="nrDlMcsTrack"><span></span></div>
+                            <div class="mcs-axis"><span>0 · robuste</span><span>31 · efficace</span></div>
+                        </div>
+                        <div class="mcs-live">
+                            <div class="mcs-live-heading"><span>MCS montant instantané</span><strong id="nrUlMcsValue">—</strong></div>
+                            <div class="mcs-track" id="nrUlMcsTrack"><span></span></div>
+                            <div class="mcs-axis"><span>0 · robuste</span><span>31 · efficace</span></div>
+                        </div>
+                        <p class="diagnostic-footnote">Le modem expose ici les indices NR instantanés, pas leur histogramme. Le BLER est le taux de blocs erronés avant retransmission ; ce n’est pas une mesure de débit.</p>
+                    </section>
+                    <section class="panel diagnostic-panel bearer-panel">
+                        <div class="section-heading compact">
+                            <div><p class="eyebrow">SESSION DE DONNÉES</p><h2>Bearer et identité</h2></div>
+                            <span class="count-badge subtle" id="bearerCid">CID —</span>
+                        </div>
+                        <div class="qci-reading"><span>QCI</span><strong id="bearerQci">—</strong><small id="bearerQciLabel">En attente du bearer actif</small></div>
+                        <dl class="details-list diagnostic-details">
+                            <div><dt>AMBR descendant</dt><dd id="bearerDownlink">—</dd></div>
+                            <div><dt>AMBR montant</dt><dd id="bearerUplink">—</dd></div>
+                            <div><dt>ECI LTE</dt><dd id="diagEci">—</dd></div>
+                            <div><dt>eNodeB</dt><dd id="diagEnodeb">—</dd></div>
+                            <div><dt>Secteur</dt><dd id="diagSector">—</dd></div>
+                            <div><dt>TAC</dt><dd id="diagTac">—</dd></div>
+                        </dl>
+                        <p class="section-description" id="bearerNote">QCI et AMBR décrivent le bearer de données actif. L’AMBR est une limite contractuelle annoncée, jamais le débit constaté.</p>
+                        <div class="diagnostic-source">Sources : SPENGMD LTE/NR, CGEQOSRDP et CEREG. Aucun verrou radio ni mode de diagnostic persistant n’est activé.</div>
                     </section>
                 </div>
             </section>

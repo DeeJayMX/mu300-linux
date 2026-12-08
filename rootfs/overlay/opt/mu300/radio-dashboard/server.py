@@ -225,7 +225,49 @@ def parse_cced_timing_advance(text):
     return timing_advance if 0 <= timing_advance <= 1282 else None
 
 
-def parse_lte_serving(text):
+def percent(token):
+    value = scalar(token)
+    return round(value / 100, 2) if value is not None and 0 <= value <= 10000 else None
+
+
+def mcs_histogram(token):
+    try:
+        values = [int(value.strip()) for value in token.split(",")]
+    except ValueError:
+        return None
+    if not values or any(value < 0 for value in values) or not any(values):
+        return None
+    return values
+
+
+def dominant_mcs(histogram):
+    return max(range(len(histogram)), key=histogram.__getitem__) if histogram else None
+
+
+def parse_lte_phy(text):
+    result = {
+        "sinr": None, "ul_mcs": None, "dl_mcs": None, "ul_bler": None, "dl_bler": None,
+        "ul_mcs_histogram": None, "dl_mcs_histogram": None,
+    }
+    parts = engineering_parts(text)
+    if len(parts) < 7:
+        return result
+    sinr = scalar(parts[2])
+    uplink = mcs_histogram(parts[3])
+    downlink = mcs_histogram(parts[4])
+    result.update({
+        "sinr": round(sinr / 100, 1) if sinr is not None and -2000 <= sinr <= 4000 else None,
+        "ul_mcs": dominant_mcs(uplink),
+        "dl_mcs": dominant_mcs(downlink),
+        "ul_bler": percent(parts[5]),
+        "dl_bler": percent(parts[6]),
+        "ul_mcs_histogram": uplink,
+        "dl_mcs_histogram": downlink,
+    })
+    return result
+
+
+def parse_lte_serving(text, phy_text=""):
     parts = engineering_parts(text)
     if len(parts) < 5:
         return None
@@ -234,6 +276,13 @@ def parse_lte_serving(text):
     pci = integer(parts[2])
     if not earfcn and not pci:
         return None
+    widths = {0: 1.4, 1: 3, 2: 5, 3: 10, 4: 15, 5: 20}
+    bandwidths = []
+    if len(parts) > 7:
+        for value in parts[7].split(","):
+            width = widths.get(integer(value))
+            if width is not None and width not in bandwidths:
+                bandwidths.append(width)
     return {
         "rat": "lte",
         "role": "serving",
@@ -242,8 +291,9 @@ def parse_lte_serving(text):
         "pci": pci,
         "rsrp": centi(parts[3]),
         "rsrq": centi(parts[4]),
-        "sinr": None,
+        "bandwidths_mhz": bandwidths,
         "distance_km": None,
+        **parse_lte_phy(phy_text),
     }
 
 
@@ -256,6 +306,9 @@ def parse_nr_serving(text):
     pci = integer(parts[2])
     if not arfcn and not pci:
         return None
+    bandwidth = integer(parts[7]) if len(parts) > 7 else None
+    uplink_mcs = integer(parts[16]) if len(parts) > 16 else None
+    downlink_mcs = integer(parts[17]) if len(parts) > 17 else None
     return {
         "rat": "nr",
         "role": "serving",
@@ -265,7 +318,36 @@ def parse_nr_serving(text):
         "rsrp": centi(parts[3]),
         "rsrq": centi(parts[4]),
         "sinr": centi(parts[15]) if len(parts) > 15 else None,
+        "bandwidth_mhz": bandwidth or None,
+        "ul_mcs": uplink_mcs if uplink_mcs is not None and 0 <= uplink_mcs <= 31 else None,
+        "dl_mcs": downlink_mcs if downlink_mcs is not None and 0 <= downlink_mcs <= 31 else None,
+        "ul_bler": percent(parts[18]) if len(parts) > 18 else None,
+        "dl_bler": percent(parts[19]) if len(parts) > 19 else None,
         "distance_km": None,
+    }
+
+
+def parse_bearer_qos(text):
+    match = re.search(r"\+CGEQOSRDP:\s*([^\r\n]+)", text)
+    if not match:
+        return None
+    fields = [field.strip() for field in match.group(1).split(",")]
+    if len(fields) < 8:
+        return None
+    try:
+        cid, qci = int(fields[0]), int(fields[1])
+        downlink, uplink = int(fields[6]), int(fields[7])
+    except ValueError:
+        return None
+    usable = lambda value: value if 0 < value < 4294000 else None
+    dl_kbps, ul_kbps = usable(downlink), usable(uplink)
+    return {
+        "cid": cid,
+        "qci": qci,
+        "dl_mbps": round(dl_kbps / 1000, 1) if dl_kbps is not None else None,
+        "ul_mbps": round(ul_kbps / 1000, 1) if ul_kbps is not None else None,
+        "raw_dl_kbps": downlink,
+        "raw_ul_kbps": uplink,
     }
 
 
@@ -368,6 +450,7 @@ class RadioCollector:
         c5greg_text = self.runner("AT+C5GREG?")
         cesq_text = self.runner("AT+CESQ")
         lte_text = self.runner("AT+SPENGMD=0,6,0")
+        lte_phy_text = self.runner("AT+SPENGMD=0,0,6")
         nr_text = self.runner("AT+SPENGMD=0,14,1")
         lte_neighbors_text = self.runner("AT+SPENGMD=0,6,6")
         nr_neighbors_text = self.runner("AT+SPQ5GNCELLEX")
@@ -379,12 +462,18 @@ class RadioCollector:
         }
         registration = parse_registration(cereg_text, "CEREG")
         registration5 = parse_registration(c5greg_text, "C5GREG")
-        lte = parse_lte_serving(lte_text)
+        lte = parse_lte_serving(lte_text, lte_phy_text)
         nr = parse_nr_serving(nr_text)
         timing_advance = parse_cced_timing_advance(cced_text)
         if lte and registration:
             lte["cell_id"] = registration["cell_id"]
             lte["tac"] = registration["tac"]
+            try:
+                eci = int(registration["cell_id"], 16)
+                lte["enodeb_id"] = eci >> 8
+                lte["sector_id"] = eci & 0xff
+            except (TypeError, ValueError):
+                pass
         if lte and timing_advance is not None:
             lte["timing_advance"] = timing_advance
             lte["distance_km"] = round(timing_advance * 0.078125, 3)
@@ -416,6 +505,11 @@ class RadioCollector:
                 pass
         address = command_output(["ip", "-4", "-o", "addr", "show", "dev", "sipa_eth0"])
         address_match = re.search(r"inet\s+(\S+)", address)
+        interface_match = re.search(r"\bsipa_eth([0-7])\b", address)
+        bearer = None
+        if address_match and interface_match:
+            cid = int(interface_match.group(1)) + 1
+            bearer = parse_bearer_qos(self.runner(f"AT+CGEQOSRDP={cid}"))
         tailscale = command_output(["tailscale", "ip", "-4"])
         try:
             wifi = api_call("wifi.get", {}, timeout=10)
@@ -448,6 +542,7 @@ class RadioCollector:
             },
             "signal": signal,
             "cells": cells,
+            "bearer": bearer,
             "location": {
                 "available": lte is not None and timing_advance is not None,
                 "timing_advance": timing_advance if lte is not None else None,

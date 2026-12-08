@@ -2,6 +2,7 @@
 import http.client
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -24,6 +25,9 @@ OK
 NR_SERVING = """78,0-650400,0-102,0--9416,0--1084,0-0,0-0,0-0,0-0,0-0,0-0,0-0-0-0-1-567,0-24-22-0-4-1400-900-3-2-6-4-16--106-8-4-0-0-0-4-0,3,32,208,1-0,0,0,0-78,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0-0-0-0-0-2-8-0-0-0-0-0-719,183177-0-0-0-0--9487,0--9775,0--9987,0--9406,0--1218,0--1206,0--1275,0--1187,0-400,0-443,0-206,0-468,0-1,0
 OK
 """
+LTE_PHY = """255,255-255,255-2600,0-0,4,20,0,0-0,0,8,60,0-10,0-25,0
+OK
+"""
 LTE_NEIGHBORS = """1300,380,-8740,-1643,16,2147483647,2,0,255,-1,-1,3-1300,361,-10400,-2495,16,2147483647,2,0,255,-1,-1,3-0,0,0,0,16,0,0,0,0,0,0,0
 OK
 """
@@ -43,6 +47,35 @@ class Parsing(unittest.TestCase):
         self.assertEqual((lte["rsrp"], lte["rsrq"]), (-91.9, -6.3))
         self.assertEqual((nr["band"], nr["arfcn"], nr["pci"]), (78, 650400, 102))
         self.assertEqual((nr["rsrp"], nr["rsrq"], nr["sinr"]), (-94.2, -10.8, 5.7))
+
+    def test_phy_metrics_and_bearer_qos(self):
+        lte = dashboard.parse_lte_serving(LTE_SERVING, LTE_PHY)
+        nr = dashboard.parse_nr_serving(NR_SERVING)
+        self.assertEqual(lte["bandwidths_mhz"], [20])
+        self.assertIsNone(dashboard.parse_lte_serving(LTE_SERVING)["sinr"])
+        self.assertEqual(lte["sinr"], 26.0)
+        self.assertEqual((lte["ul_mcs"], lte["dl_mcs"]), (2, 3))
+        self.assertEqual(lte["ul_mcs_histogram"], [0, 4, 20, 0, 0])
+        self.assertEqual(lte["dl_mcs_histogram"], [0, 0, 8, 60, 0])
+        self.assertEqual((lte["ul_bler"], lte["dl_bler"]), (0.1, 0.25))
+        self.assertEqual((nr["ul_mcs"], nr["dl_mcs"]), (24, 22))
+        self.assertEqual((nr["ul_bler"], nr["dl_bler"]), (0.0, 0.04))
+        idle = dashboard.parse_lte_phy("255,255-255,255-0,0-0,0-0,0--44,0-0,0\nOK\n")
+        self.assertEqual((idle["ul_mcs"], idle["dl_mcs"]), (None, None))
+        self.assertEqual(idle["ul_bler"], None)
+        qos = dashboard.parse_bearer_qos("+CGEQOSRDP: 1,8,0,0,0,0,4294000,4294000\nOK\n")
+        self.assertEqual((qos["cid"], qos["qci"]), (1, 8))
+        self.assertEqual((qos["dl_mbps"], qos["ul_mbps"]), (None, None))
+        limited = dashboard.parse_bearer_qos("+CGEQOSRDP: 1,9,0,0,0,0,100000,20000\nOK\n")
+        self.assertEqual((limited["dl_mbps"], limited["ul_mbps"]), (100.0, 20.0))
+
+    def test_diagnostic_layout_references(self):
+        html = (MODULE.parent / "index.html").read_text()
+        script = (MODULE.parent / "app.js").read_text()
+        ids = set(re.findall(r'id="([^"]+)"', html))
+        references = set(re.findall(r'byId\("([^"]+)"\)', script))
+        self.assertIn('data-page="diagnostics"', html)
+        self.assertEqual(references - ids, set())
 
     def test_neighbours_and_n78_precedence(self):
         lte = dashboard.parse_lte_neighbors(LTE_NEIGHBORS)
@@ -98,10 +131,12 @@ class Parsing(unittest.TestCase):
             "AT+C5GREG?": "+C5GREG: 0,4\nOK\n",
             "AT+CESQ": "+CESQ: 99,99,255,255,23,55,255,255,255\nOK\n",
             "AT+SPENGMD=0,6,0": LTE_SERVING,
+            "AT+SPENGMD=0,0,6": LTE_PHY,
             "AT+SPENGMD=0,14,1": NR_SERVING,
             "AT+SPENGMD=0,6,6": LTE_NEIGHBORS,
             "AT+SPQ5GNCELLEX": NR_NEIGHBORS,
             "AT+CCED=0,1": "+CCED: 208,01,792,26228230,0,6400,81,27\nOK\n",
+            "AT+CGEQOSRDP=1": "+CGEQOSRDP: 1,8,0,0,0,0,4294000,4294000\nOK\n",
         }
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "lock.json"
@@ -125,6 +160,9 @@ class Parsing(unittest.TestCase):
         self.assertEqual(state["location"]["distance_m"], 2109)
         lte_state = next(c for c in state["cells"] if c["role"] == "serving" and c["rat"] == "lte")
         self.assertEqual((lte_state["timing_advance"], lte_state["distance_km"]), (27, 2.109))
+        self.assertEqual((lte_state["enodeb_id"], lte_state["sector_id"]), (74565, 103))
+        self.assertEqual((lte_state["sinr"], lte_state["dl_mcs"]), (26.0, 3))
+        self.assertEqual(state["bearer"]["qci"], 8)
         self.assertTrue(all(cell["distance_km"] is None for cell in state["cells"] if cell is not lte_state))
 
 
