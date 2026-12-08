@@ -179,7 +179,6 @@ function render(state) {
     text("selection", network.selection === "auto" ? "Automatique" : network.selection === "manual" ? "Manuelle" : "—");
     text("savedMode", network.mode ? String(network.mode).toUpperCase() : "—");
     text("endc", network.endc ? "Autorisé" : "Désactivé");
-    text("mobileIp", network.address || "—");
     text("rsrp", number(signal.rsrp));
     text("rsrq", number(signal.rsrq));
     text("sinr", number(signal.sinr));
@@ -202,7 +201,10 @@ function render(state) {
     const location = state.location || {};
     text("locationValue", location.available ? `≈ ${number(location.distance_m / 1000, 2)} km · TA ${location.timing_advance}` : "Timing Advance indisponible");
     text("locationMessage", location.message || "Aucune mesure de distance disponible.");
+    text("distanceMain", location.available ? number(location.distance_m / 1000, 2) : "—");
+    text("taMain", location.available ? `TA ${location.timing_advance} · estimation` : "Timing Advance indisponible");
     text("detailTimingAdvance", location.available ? `${location.timing_advance} · ≈ ${location.distance_m} m` : "—");
+    text("detailMobileIp", network.address || "—");
     text("detailTailscale", state.tailscale && state.tailscale.ip ? state.tailscale.ip : "Indisponible");
     text("lastUpdate", state.updated ? new Date(state.updated).toLocaleTimeString("fr-FR") : "—");
     byId("tailscaleChip").classList.toggle("connected", Boolean(state.tailscale && state.tailscale.ip));
