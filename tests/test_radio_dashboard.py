@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from helpers import TOP
 
@@ -123,6 +123,157 @@ class Parsing(unittest.TestCase):
         self.assertIsNone(dashboard.parse_cced_timing_advance("+CCED: 81,27\nOK\n"))
         self.assertIsNone(dashboard.parse_cced_timing_advance("+CCED: 208,01,790,25478145,0,3000,24,65535\nOK\n"))
         self.assertIsNone(dashboard.parse_cced_timing_advance("ERROR\n"))
+
+    def test_system_power_and_temperatures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            power = Path(tmp) / "power"
+            thermal = Path(tmp) / "thermal"
+            supply = power / "sc27xx-fgu"
+            supply.mkdir(parents=True)
+            values = {
+                "type": "Battery", "present": 1, "capacity": 64, "status": "Discharging",
+                "health": "Good", "voltage_now": 3850000, "current_now": -500000,
+                "charge_now": 2400000, "charge_full_design": 4050000, "temp": 321,
+            }
+            for name, value in values.items():
+                (supply / name).write_text(f"{value}\n")
+            charger = power / "bq256xx-charger"
+            charger.mkdir()
+            (charger / "type").write_text("USB\n")
+            (charger / "online").write_text("1\n")
+            (charger / "input_current_limit").write_text("2000000\n")
+            (charger / "usb_type").write_text("Unknown SDP [DCP] CDP ACA PD\n")
+            zones = {
+                "soc-thmzone": 48250, "apcpu1-thmzone": 50000, "gpu-thmzone": 49000,
+                "nr0-thmzone": 51000, "nr1-thmzone": 52000, "lte-thmzone": 47000,
+                "chg-thmzone": 44000, "board-thmzone": 40000,
+            }
+            for index, (name, value) in enumerate(zones.items()):
+                zone = thermal / f"thermal_zone{index}"
+                zone.mkdir(parents=True)
+                (zone / "type").write_text(name + "\n")
+                (zone / "temp").write_text(f"{value}\n")
+            alarm = Path(tmp) / "thermal-alarm"
+            config = Path(tmp) / "power.conf"
+            config.write_text("CHARGE_TO=60\nRESUME_AT=55\n")
+            with patch.object(dashboard, "POWER_SUPPLY_DIR", power), patch.object(dashboard, "THERMAL_DIR", thermal), patch.object(dashboard, "THERMAL_ALARM", alarm), patch.object(dashboard, "POWER_CONFIG", config):
+                state = dashboard.system_snapshot()
+                self.assertFalse(state["thermal_alarm"])
+                battery = state["battery"]
+                self.assertEqual((battery["capacity"], battery["voltage_v"]), (64, 3.85))
+                self.assertEqual((battery["current_ma"], battery["power_w"]), (-500.0, 1.93))
+                self.assertEqual((battery["charge_mah"], battery["charge_full_mah"]), (2400, 4050))
+                self.assertEqual(battery["autonomy_minutes"], 288)
+                self.assertEqual(state["temperatures"]["soc"], 48.2)
+                self.assertEqual(state["temperatures"]["cpu"], 50.0)
+                self.assertEqual(state["temperatures"]["gpu"], 49.0)
+                self.assertEqual(state["temperatures"]["modem_lte"], 47.0)
+                self.assertEqual(state["temperatures"]["modem_nr"], 52.0)
+                self.assertEqual(state["temperatures"]["charger"], 44.0)
+                self.assertEqual(state["temperatures"]["board"], 40.0)
+                self.assertEqual(state["temperatures"]["battery"], 32.1)
+                self.assertEqual(state["temperatures"]["hottest"], {"name": "nr1-thmzone", "value": 52.0})
+                self.assertEqual(state["charge_limit"], {"limit_percent": 60, "resume_percent": 55})
+                self.assertTrue(state["usb_present"])
+                self.assertEqual(state["usb_input_limit_ma"], 2000)
+                self.assertEqual(state["usb_charger_type"], "DCP")
+
+                (supply / "status").write_text("Discharging\n")
+                (supply / "current_now").write_text("-2000\n")
+                self.assertIsNone(dashboard.system_snapshot()["battery"]["autonomy_minutes"])
+                (supply / "time_to_empty_now").write_text("7200\n")
+                self.assertEqual(dashboard.system_snapshot()["battery"]["autonomy_minutes"], 120)
+                alarm.write_text("hot\n")
+                self.assertTrue(dashboard.system_snapshot()["thermal_alarm"])
+
+    def test_charge_limit_command_and_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "power.conf"
+            config.write_text("CHARGE_TO=80\n")
+            with patch.object(dashboard, "POWER_CONFIG", config), patch.object(dashboard.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stderr = ""
+                run.return_value.stdout = ""
+                result = dashboard.set_charge_limit(80)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["charge_limit"], {"limit_percent": 80, "resume_percent": 75})
+        self.assertEqual(run.call_args.args[0], [dashboard.MU300_POWER, "charge-limit", "80"])
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(dashboard, "POWER_CONFIG", Path(tmp) / "missing.conf"):
+                self.assertEqual(dashboard.charge_limit_snapshot(), {"limit_percent": 100, "resume_percent": None})
+
+    def test_usb_pd_roles_and_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            typec = Path(tmp) / "typec"
+            port = typec / "port0"
+            port.mkdir(parents=True)
+            (port / "data_role").write_text("[device] host\n")
+            (port / "power_role").write_text("[sink] source\n")
+            (port / "usb_power_delivery_revision").write_text("0x0300\n")
+            supply = port / "device" / "power_supply" / "tcpm-source-psy-test"
+            supply.mkdir(parents=True)
+            for name, value in {"online": "1", "voltage_now": "5000000", "current_max": "2000000", "usb_type": "C PD [PD_PPS]"}.items():
+                (supply / name).write_text(value + "\n")
+            config = Path(tmp) / "usb-pd"
+            config.write_text("on\n")
+            with patch.object(dashboard, "TYPEC_DIR", typec), patch.object(dashboard, "USB_PD_CONFIG", config), patch.object(dashboard, "typec_driver_name", return_value="ump9620-tcpc") as driver_name, patch.object(dashboard, "pd_source_offers", return_value=["5 V · 2.4 A", "9 V · 2 A", "12 V · 1.5 A", "PPS 5–11 V · 2 A"]):
+                state = dashboard.usb_pd_snapshot()
+                driver_name.return_value = "sc27xx-typec"
+                self.assertFalse(dashboard.usb_pd_snapshot()["enabled"])
+        self.assertEqual(state, {
+            "configured": True, "enabled": True, "data_role": "device",
+            "power_role": "sink", "revision": "3.0",
+            "contract": {"voltage_v": 5.0, "current_a": 2.0, "usb_type": "PD_PPS"},
+            "offers": ["5 V · 2.4 A", "9 V · 2 A", "12 V · 1.5 A", "PPS 5–11 V · 2 A"],
+        })
+
+    def test_usb_pd_offer_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "current"
+            sample.write_text("2400mA\n")
+            self.assertEqual(dashboard.sysfs_int_with_unit(sample), 2400)
+        values = {
+            "1:fixed_supply": {"voltage": 5000, "maximum_current": 2400},
+            "2:fixed_supply": {"voltage": 9000, "maximum_current": 2000},
+            "3:fixed_supply": {"voltage": 12000, "maximum_current": 1500},
+            "4:programmable_supply": {"minimum_voltage": 5000, "maximum_voltage": 11000, "maximum_current": 2000},
+        }
+        capabilities = []
+        for name, readings in values.items():
+            capability = MagicMock()
+            capability.name = name
+            capability.is_dir.return_value = True
+            capability.__truediv__.side_effect = lambda key, capability=capability: (capability, key)
+            capability.__lt__.side_effect = lambda other, name=name: name < other.name
+            capability.readings = readings
+            capabilities.append(capability)
+        with patch.object(Path, "glob", return_value=capabilities), patch.object(
+                dashboard, "sysfs_int_with_unit", side_effect=lambda path: path[0].readings.get(path[1])):
+            offers = dashboard.pd_source_offers(Path("unused"))
+        self.assertEqual(offers, ["5 V · 2.4 A", "9 V · 2 A", "12 V · 1.5 A", "PPS 5–11 V · 2 A"])
+
+    def test_system_without_sensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(dashboard, "POWER_SUPPLY_DIR", Path(tmp) / "none"), patch.object(
+                    dashboard, "THERMAL_DIR", Path(tmp) / "none-either"):
+                state = dashboard.system_snapshot()
+        self.assertFalse(state["battery"]["present"])
+        self.assertFalse(state["usb_present"])
+        self.assertIsNone(state["temperatures"]["hottest"])
+
+    def test_system_page_layout(self):
+        html = (MODULE.parent / "index.html").read_text(encoding="utf-8")
+        self.assertIn('data-page="system"', html)
+        script = (MODULE.parent / "app.js").read_text(encoding="utf-8")
+        self.assertIn('"radio", "diagnostics", "system", "networks", "wifi"', script)
+        for element_id in ("batteryChip", "batteryChipLabel", "thermalChip", "thermalChipLabel"):
+            self.assertIn(f'id="{element_id}"', html)
+        styles = (MODULE.parent / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".thermal-chip.alarm", styles)
+        self.assertIn(".battery-chip.usb-present", styles)
+        self.assertIn("@keyframes thermal-chip-alarm", styles)
+        for label in ("Autonomie estimée", "Tension", "Charge disponible", "Températures", "Limite de charge", "Power Delivery"):
+            self.assertIn(label, html)
 
     def test_complete_snapshot(self):
         answers = {
@@ -242,6 +393,18 @@ class Http(unittest.TestCase):
             self.assertEqual(status, 400)
             api.assert_not_called()
 
+    def test_charge_limit_endpoint(self):
+        with patch.object(dashboard, "set_charge_limit", return_value={"ok": True, "charge_limit": {"limit_percent": 80, "resume_percent": 75}}) as setting:
+            status, body = self.request("POST", "/api/system/charge-limit", payload={"limit": 80})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["charge_limit"]["limit_percent"], 80)
+            setting.assert_called_once_with(80)
+        with patch.object(dashboard, "set_charge_limit") as setting:
+            for payload in ({"limit": -1}, {"limit": 101}, {"limit": True}, {"limit": "80"}, {"limit": 80, "extra": 1}):
+                status, _ = self.request("POST", "/api/system/charge-limit", payload=payload)
+                self.assertEqual(status, 400)
+            setting.assert_not_called()
+
     def test_client_and_band_commands(self):
         with patch.object(dashboard, "api_call", return_value={"ok": 1}) as api:
             status, _ = self.request("POST", "/api/wifi/client",
@@ -275,6 +438,19 @@ class Http(unittest.TestCase):
         current, _ = self.service.current()
         self.assertEqual(current["operators"]["state"], "scanning")
         self.assertEqual(current["network"]["operator"], "Orange")
+
+    def test_fast_system_refresh_preserves_radio_state(self):
+        system = {
+            "battery": {"present": True, "capacity": 73, "status": "Not charging"},
+            "usb_present": True,
+            "usb_input_limit_ma": 2000,
+        }
+        with patch.object(dashboard, "system_snapshot", return_value=system):
+            self.service.collect_system_once()
+        current, version = self.service.current()
+        self.assertEqual(current["network"]["operator"], "Orange")
+        self.assertEqual(current["system"], system)
+        self.assertGreater(version, 0)
 
     def test_server_sent_events(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=4)

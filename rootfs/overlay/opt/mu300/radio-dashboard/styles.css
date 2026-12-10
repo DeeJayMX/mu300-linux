@@ -76,10 +76,23 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
     font-weight: 600;
 }
 .chip-dot, .live-dot, .footer-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
+.battery-chip svg { width: 15px; height: 15px; color: var(--blue); }
+.battery-chip { color: var(--text); }
+.battery-chip.usb-present { border-color: rgba(116, 240, 213, .35); }
+.battery-chip.usb-present svg { color: var(--accent); }
+.thermal-chip.alarm { color: #ffc1cb; border-color: rgba(255, 126, 145, .65); animation: thermal-chip-alarm .7s ease-in-out infinite alternate; }
+.thermal-chip.alarm .chip-dot { background: var(--red); box-shadow: 0 0 10px rgba(255, 126, 145, .75); }
+@keyframes thermal-chip-alarm {
+    from { background: rgba(255, 126, 145, .06); box-shadow: 0 0 0 rgba(255, 126, 145, 0); }
+    to { background: rgba(255, 126, 145, .28); box-shadow: 0 0 18px rgba(255, 126, 145, .2); }
+}
 .live-chip.connected { color: var(--accent); border-color: rgba(116, 240, 213, .18); }
 .live-chip.connected .live-dot { background: var(--accent); box-shadow: 0 0 10px rgba(116, 240, 213, .65); }
 .tailscale-chip.connected .chip-dot { background: var(--violet); box-shadow: 0 0 10px rgba(168, 148, 255, .55); }
 .error-banner { margin-bottom: 20px; padding: 14px 18px; border: 1px solid rgba(255, 126, 145, .3); border-radius: 14px; color: #ffc1cb; background: rgba(255, 126, 145, .07); }
+.thermal-banner { display: flex; align-items: center; gap: 15px; margin-bottom: 18px; padding: 14px 18px; border: 1px solid rgba(255, 126, 145, .42); border-radius: 14px; color: #ffc1cb; background: rgba(255, 126, 145, .09); font-size: 12px; }
+.thermal-banner strong { flex: 0 0 auto; color: var(--red); letter-spacing: .04em; text-transform: uppercase; }
+@media (max-width: 590px) { .thermal-banner { align-items: flex-start; flex-direction: column; gap: 6px; } }
 .dashboard-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
 .primary-column, .secondary-column { display: grid; gap: 22px; min-width: 0; }
 .panel {
@@ -442,4 +455,59 @@ h2 { margin-bottom: 0; font-size: 18px; font-weight: 620; letter-spacing: -.02em
     .diagnostic-layout { grid-template-columns: 1fr; gap: 14px; }
     .bearer-panel { grid-column: auto; }
     .diagnostic-panel { padding: 21px 18px; }
+}
+
+.system-layout { display: grid; grid-template-columns: minmax(340px, .8fr) minmax(0, 1.2fr); gap: 22px; align-items: stretch; }
+.system-battery, .thermal-panel { min-width: 0; padding: 26px; }
+.battery-overview { display: flex; align-items: center; gap: 24px; margin: 25px 0; }
+.battery-reading { flex: 0 0 auto; }
+.battery-reading strong { font-size: 58px; font-weight: 650; letter-spacing: -.055em; }
+.battery-reading span { margin-left: 5px; color: var(--muted); font-size: 21px; }
+.battery-track { flex: 1; height: 14px; overflow: hidden; border-radius: 999px; background: #202c3c; }
+.battery-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent-strong), var(--accent)); transition: width .45s ease; }
+.system-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+.system-metrics > div { min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 11px; background: rgba(7, 12, 19, .42); }
+.system-metrics span { display: block; margin-bottom: 7px; color: var(--faint); font-size: 10px; }
+.system-metrics strong { display: block; overflow-wrap: anywhere; font-size: 16px; font-weight: 600; }
+#autonomyNote { margin: 21px 0 0; font-size: 11px; }
+.charge-limit-form { margin-top: 20px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: rgba(7, 12, 19, .32); }
+.charge-limit-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.charge-limit-heading label { color: var(--muted); font-size: 11px; font-weight: 650; }
+.charge-limit-heading output { color: var(--accent); font-size: 19px; font-weight: 700; }
+.charge-limit-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; margin-top: 13px; }
+.charge-limit-controls input { width: 100%; min-width: 0; accent-color: var(--accent-strong); cursor: pointer; }
+.charge-limit-controls .save-button { min-height: 36px; padding: 0 15px; }
+#chargeLimitNote { margin: 11px 0 0; font-size: 10px; line-height: 1.5; }
+#chargeLimitMessage { margin-top: 8px; }
+#chargeLimitMessage:empty { display: none; }
+#batteryStatus.charging { color: var(--accent); background: rgba(116, 240, 213, .08); }
+#batteryStatus.discharging { color: var(--amber); background: rgba(245, 201, 121, .08); }
+.thermal-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.thermal-grid article { min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: 13px; background: rgba(7, 12, 19, .42); }
+.thermal-grid article > span { display: block; margin-bottom: 11px; color: var(--faint); font-size: 10px; }
+.thermal-value { font-size: 25px; font-weight: 620; letter-spacing: -.03em; }
+.thermal-grid small { margin-left: 4px; color: var(--muted); font-size: 11px; }
+.thermal-value.warm { color: var(--amber); }
+.thermal-value.hot { color: var(--red); }
+#thermalHottest { max-width: 55%; height: auto; min-height: 29px; line-height: 1.35; text-align: right; }
+.thermal-note { margin: 22px 0 0; font-size: 11px; }
+.usb-pd-block { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--line); }
+.usb-pd-block .system-metrics { margin-top: 18px; }
+.usb-pd-block .section-description { margin: 15px 0 0; font-size: 10px; }
+.pd-offers { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+.pd-offers:empty { display: none; }
+.pd-offer { padding: 6px 9px; border: 1px solid rgba(116, 240, 213, .18); border-radius: 8px; color: var(--accent); background: rgba(116, 240, 213, .05); font-size: 10px; font-weight: 650; }
+@media (min-width: 1400px) and (min-height: 800px) {
+    .system-layout { height: 100%; }
+    .system-battery, .thermal-panel { height: 100%; overflow: auto; scrollbar-width: thin; scrollbar-color: #2c3b4e transparent; }
+}
+@media (max-width: 1100px) {
+    .system-layout { grid-template-columns: 1fr; }
+    .thermal-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+    .system-battery, .thermal-panel { padding: 21px 18px; }
+    .thermal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .battery-overview { gap: 16px; }
+    .battery-reading strong { font-size: 46px; }
 }

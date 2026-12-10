@@ -16,7 +16,14 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 MOBILE_DATA = os.environ.get("MU300_MOBILE_DATA", "/opt/mu300/bin/mobile-data")
 MU300_API = os.environ.get("MU300_API", "/opt/mu300/bin/mu300-api")
+MU300_POWER = os.environ.get("MU300_POWER", "/opt/mu300/bin/mu300-power")
+POWER_CONFIG = Path(os.environ.get("MU300_POWER_CONFIG", "/etc/mu300/power.conf"))
+USB_PD_CONFIG = Path(os.environ.get("MU300_USB_PD_CONFIG", "/etc/mu300/usb-pd"))
+TYPEC_DIR = Path(os.environ.get("MU300_TYPEC_DIR", "/sys/class/typec"))
 LOCK_CACHE = Path(os.environ.get("MU300_LOCK_CACHE", "/run/unisoc-modem/lock.json"))
+POWER_SUPPLY_DIR = Path(os.environ.get("MU300_POWER_SUPPLY_DIR", "/sys/class/power_supply"))
+THERMAL_DIR = Path(os.environ.get("MU300_THERMAL_DIR", "/sys/class/thermal"))
+THERMAL_ALARM = Path(os.environ.get("MU300_THERMAL_ALARM", "/run/mu300/thermal-alarm"))
 OPERATOR_NAMES = {
     "20801": "Orange",
     "20810": "SFR",
@@ -440,6 +447,224 @@ def signal_quality(rsrp):
     return "very weak"
 
 
+def sysfs_text(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def sysfs_int(path):
+    try:
+        return int(sysfs_text(path))
+    except ValueError:
+        return None
+
+
+def sysfs_int_with_unit(path):
+    match = re.match(r"(-?[0-9]+)", sysfs_text(path))
+    return int(match.group(1)) if match else None
+
+
+def thermal_value(name):
+    value = sysfs_int(THERMAL_DIR / name / "temp")
+    return round(value / 1000, 1) if value is not None else None
+
+
+def charge_limit_snapshot():
+    values = {}
+    try:
+        for line in POWER_CONFIG.read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"(CHARGE_TO|RESUME_AT)=(0|[1-9][0-9]?|100)", line)
+            if match:
+                values[match.group(1)] = int(match.group(2))
+    except OSError:
+        pass
+
+    limit = values.get("CHARGE_TO", 100)
+    configured_resume = values.get("RESUME_AT", 0)
+    resume = configured_resume if 0 < configured_resume < limit else max(5, limit - 5)
+    if limit == 0 or (limit == 100 and not configured_resume):
+        resume = None
+    return {"limit_percent": limit, "resume_percent": resume}
+
+
+def typec_selected_role(path):
+    value = sysfs_text(path)
+    match = re.search(r"\[([^]]+)\]", value)
+    return (match.group(1) if match else value.split(" ", 1)[0]) or None
+
+
+def usb_pd_revision(path):
+    value = sysfs_text(path)
+    if not value:
+        return None
+    try:
+        revision = int(value, 0)
+        minor = revision & 0xff
+        return f"{(revision >> 8) & 0xff}.{(minor >> 4) * 10 + (minor & 0xf)}"
+    except ValueError:
+        return value
+
+
+def typec_driver_name(port):
+    try:
+        return (port / "device" / "driver").resolve().name
+    except OSError:
+        return ""
+
+
+def pd_source_offers(partner):
+    offers = []
+    root = partner / "usb_power_delivery" / "source-capabilities"
+    for capability in sorted(root.glob("*")):
+        if not capability.is_dir() or ":" not in capability.name:
+            continue
+        kind = capability.name.split(":", 1)[1]
+        voltage = sysfs_int_with_unit(capability / "voltage")
+        current = sysfs_int_with_unit(capability / "maximum_current")
+        minimum = sysfs_int_with_unit(capability / "minimum_voltage")
+        maximum = sysfs_int_with_unit(capability / "maximum_voltage")
+        if kind == "fixed_supply" and voltage is not None and current is not None:
+            offers.append(f"{voltage / 1000:g} V · {current / 1000:g} A")
+        elif kind == "programmable_supply" and minimum is not None and maximum is not None and current is not None:
+            offers.append(f"PPS {minimum / 1000:g}–{maximum / 1000:g} V · {current / 1000:g} A")
+    return offers
+
+
+def usb_pd_snapshot():
+    try:
+        configured = USB_PD_CONFIG.read_text(encoding="utf-8").strip() == "on"
+    except OSError:
+        configured = False
+    state = {
+        "configured": configured,
+        "enabled": False,
+        "data_role": None,
+        "power_role": None,
+        "revision": None,
+        "contract": None,
+        "offers": [],
+    }
+    for port in sorted(TYPEC_DIR.glob("port*")):
+        if typec_driver_name(port) != "ump9620-tcpc":
+            continue
+        if not (port / "data_role").exists() or not (port / "power_role").exists():
+            continue
+        state.update({
+            "enabled": True,
+            "data_role": typec_selected_role(port / "data_role"),
+            "power_role": typec_selected_role(port / "power_role"),
+            "revision": usb_pd_revision(port / "usb_power_delivery_revision"),
+        })
+        for supply in sorted(port.glob("device/power_supply/tcpm-source-psy-*")):
+            if sysfs_int(supply / "online") != 1:
+                continue
+            voltage = sysfs_int(supply / "voltage_now")
+            current = sysfs_int(supply / "current_max")
+            if current is None:
+                current = sysfs_int(supply / "current_now")
+            if voltage is not None and current is not None:
+                state["contract"] = {
+                    "voltage_v": voltage / 1000000,
+                    "current_a": current / 1000000,
+                    "usb_type": typec_selected_role(supply / "usb_type"),
+                }
+            break
+        state["offers"] = pd_source_offers(TYPEC_DIR / f"{port.name}-partner")
+        break
+    return state
+
+
+def set_charge_limit(limit):
+    proc = subprocess.run(
+        [MU300_POWER, "charge-limit", str(limit)],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "Le réglage de charge a échoué")
+    return {"ok": True, "charge_limit": charge_limit_snapshot()}
+
+
+def system_snapshot():
+    battery = {"present": False}
+    for supply in sorted(POWER_SUPPLY_DIR.glob("*")):
+        if sysfs_text(supply / "type") != "Battery" or sysfs_int(supply / "present") == 0:
+            continue
+        voltage = sysfs_int(supply / "voltage_now")
+        current = sysfs_int(supply / "current_now")
+        charge = sysfs_int(supply / "charge_now")
+        full = sysfs_int(supply / "charge_full_design") or sysfs_int(supply / "charge_full")
+        remaining = sysfs_int(supply / "time_to_empty_now")
+        if remaining is not None and remaining > 0:
+            autonomy = round(remaining / 60)
+        elif sysfs_text(supply / "status").lower() == "discharging" and current is not None and current < -10000 and charge and charge > 0:
+            autonomy = round(charge / -current * 60)
+        else:
+            autonomy = None
+        capacity = sysfs_int(supply / "capacity")
+        temp = sysfs_int(supply / "temp")
+        battery = {
+            "present": True,
+            "capacity": capacity if capacity is not None and 0 <= capacity <= 100 else None,
+            "status": sysfs_text(supply / "status") or None,
+            "health": sysfs_text(supply / "health") or None,
+            "voltage_v": round(voltage / 1000000, 3) if voltage is not None else None,
+            "current_ma": round(current / 1000, 1) if current is not None else None,
+            "power_w": round(abs(voltage * current) / 1000000000000, 2) if voltage is not None and current is not None else None,
+            "charge_mah": round(charge / 1000) if charge is not None else None,
+            "charge_full_mah": round(full / 1000) if full is not None else None,
+            "autonomy_minutes": autonomy,
+            "temp_c": round(temp / 10, 1) if temp is not None else None,
+        }
+        break
+
+    usb_present = False
+    usb_input_limit_ma = None
+    usb_charger_type = None
+    for supply in sorted(POWER_SUPPLY_DIR.glob("*")):
+        if sysfs_text(supply / "type") not in ("USB", "Mains") or sysfs_int(supply / "online") != 1:
+            continue
+        usb_present = True
+        usb_charger_type = typec_selected_role(supply / "usb_type")
+        limit = sysfs_int(supply / "input_current_limit")
+        if limit is not None and limit >= 0:
+            usb_input_limit_ma = round(limit / 1000)
+        break
+
+    zones = []
+    for zone in sorted(THERMAL_DIR.glob("thermal_zone*")):
+        value = thermal_value(zone.name)
+        if value is not None:
+            zones.append({"name": sysfs_text(zone / "type") or zone.name, "value": value})
+    by_name = {zone["name"]: zone["value"] for zone in zones}
+    nr = [zone["value"] for zone in zones if zone["name"] in ("nr0-thmzone", "nr1-thmzone", "nr-thmzone")]
+    temperatures = {
+        "soc": by_name.get("soc-thmzone"),
+        "cpu": by_name.get("apcpu1-thmzone"),
+        "gpu": by_name.get("gpu-thmzone"),
+        "modem_lte": by_name.get("lte-thmzone"),
+        "modem_nr": max(nr) if nr else None,
+        "charger": by_name.get("chg-thmzone"),
+        "board": by_name.get("board-thmzone"),
+        "battery": battery.get("temp_c"),
+        "hottest": max(zones, key=lambda zone: zone["value"]) if zones else None,
+    }
+    return {
+        "battery": battery,
+        "temperatures": temperatures,
+        "thermal_alarm": THERMAL_ALARM.exists(),
+        "charge_limit": charge_limit_snapshot(),
+        "usb_present": usb_present,
+        "usb_input_limit_ma": usb_input_limit_ma,
+        "usb_charger_type": usb_charger_type,
+        "usb_pd": usb_pd_snapshot(),
+    }
+
+
 class RadioCollector:
     def __init__(self, runner=modem_at):
         self.runner = runner
@@ -557,12 +782,14 @@ class RadioCollector:
             "tailscale": {"ip": tailscale or None},
             "wifi": wifi,
             "wifi_client": wifi_client,
+            "system": system_snapshot(),
         }
 
 
 class RadioService:
-    def __init__(self, interval=5, runner=modem_at):
+    def __init__(self, interval=5, system_interval=1, runner=modem_at):
         self.interval = interval
+        self.system_interval = system_interval
         self.runner = runner
         self.collector = RadioCollector(runner)
         self.condition = threading.Condition()
@@ -573,6 +800,7 @@ class RadioService:
             "signal": {}, "cells": [],
             "operators": {"state": "idle", "items": [], "updated": None, "error": None},
             "wifi": {"ok": False, "error": "Lecture du hotspot en cours"},
+            "system": {"battery": {"present": False}, "temperatures": {}, "thermal_alarm": False, "usb_present": False, "usb_input_limit_ma": None, "usb_charger_type": None, "usb_pd": {"configured": False, "enabled": False, "data_role": None, "power_role": None, "revision": None, "contract": None, "offers": []}},
         }
         self.version = 0
         self.stop_event = threading.Event()
@@ -580,6 +808,9 @@ class RadioService:
         self.threads = []
 
     def start(self):
+        system = threading.Thread(target=self.system_loop, name="system-collector", daemon=True)
+        system.start()
+        self.threads.append(system)
         collector = threading.Thread(target=self.collect_loop, name="radio-collector", daemon=True)
         collector.start()
         self.threads.append(collector)
@@ -604,6 +835,18 @@ class RadioService:
             if self.version == known_version:
                 self.condition.wait(timeout)
             return self.state, self.version
+
+    def collect_system_once(self):
+        system = system_snapshot()
+        current, _ = self.current()
+        state = dict(current)
+        state["system"] = system
+        self.publish(state)
+
+    def system_loop(self):
+        while not self.stop_event.is_set():
+            self.collect_system_once()
+            self.stop_event.wait(self.system_interval)
 
     def collect_once(self):
         try:
@@ -723,7 +966,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/api/scan", "/api/wifi/power", "/api/wifi/settings", "/api/wifi/client", "/api/radio/bands"):
+        if path not in ("/api/scan", "/api/wifi/power", "/api/wifi/settings", "/api/wifi/client", "/api/radio/bands", "/api/system/charge-limit"):
             self.send_json({"error": "Not found"}, 404)
             return
         origin = self.headers.get("Origin")
@@ -765,6 +1008,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = api_call("wificlient.join", request)
                 else:
                     raise ValueError("Invalid Wi-Fi client request")
+            elif path == "/api/system/charge-limit":
+                limit = payload.get("limit")
+                if set(payload) != {"limit"} or not isinstance(limit, int) or isinstance(limit, bool) or not 0 <= limit <= 100:
+                    raise ValueError("Invalid charge limit")
+                result = set_charge_limit(limit)
             else:
                 bands = payload.get("bands")
                 if not isinstance(bands, list) or any(not isinstance(band, int) or isinstance(band, bool) or band < 1 or band > 86 for band in bands):
@@ -813,13 +1061,14 @@ def main():
     parser.add_argument("--host", default=os.environ.get("MU300_DASHBOARD_HOST", "192.168.78.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MU300_DASHBOARD_PORT", "8080")))
     parser.add_argument("--interval", type=float, default=float(os.environ.get("MU300_DASHBOARD_INTERVAL", "5")))
+    parser.add_argument("--system-interval", type=float, default=float(os.environ.get("MU300_DASHBOARD_SYSTEM_INTERVAL", "1")))
     parser.add_argument("--once", action="store_true", help="Print one modem reading as JSON and exit")
     args = parser.parse_args()
     if args.once:
         print(json.dumps(RadioCollector().snapshot(), ensure_ascii=False, indent=2))
         return
 
-    service = RadioService(interval=args.interval)
+    service = RadioService(interval=args.interval, system_interval=args.system_interval)
     DashboardHandler.service = service
     server = ThreadingHTTPServer((args.host, args.port), DashboardHandler)
     server.daemon_threads = True

@@ -24,10 +24,17 @@
             <nav class="tabs" aria-label="Sections du dashboard">
                 <button class="tab active" type="button" data-page="radio" aria-current="page">Radio</button>
                 <button class="tab" type="button" data-page="diagnostics">Diagnostic</button>
+                <button class="tab" type="button" data-page="system">Système</button>
                 <button class="tab" type="button" data-page="networks">Réseaux</button>
                 <button class="tab" type="button" data-page="wifi">Wi-Fi</button>
             </nav>
             <div class="top-status">
+                <span class="chip battery-chip" id="batteryChip" title="Batterie et état de charge">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="15" height="10" rx="2"/><path d="M20 10v4M6 10v4"/></svg><span id="batteryChipLabel">Batterie —</span>
+                </span>
+                <span class="chip thermal-chip" id="thermalChip" title="Température du SoC">
+                    <span class="chip-dot"></span><span id="thermalChipLabel">SoC —</span>
+                </span>
                 <span class="chip tailscale-chip" id="tailscaleChip" title="Accès Tailscale">
                     <span class="chip-dot"></span><span id="tailscaleLabel">Tailscale</span>
                 </span>
@@ -38,6 +45,9 @@
         </header>
 
         <div class="error-banner" id="errorBanner" role="alert" hidden></div>
+        <div class="thermal-banner" id="thermalBanner" role="alert" hidden>
+            <strong>Alerte thermique</strong><span id="thermalAlertText">La protection thermique est active ; la recharge peut être suspendue.</span>
+        </div>
 
         <main>
             <section class="page active" id="page-radio" aria-label="Radio">
@@ -164,6 +174,77 @@
                         </dl>
                         <p class="section-description" id="bearerNote">QCI et AMBR décrivent le bearer de données actif. L’AMBR est une limite contractuelle annoncée, jamais le débit constaté.</p>
                         <div class="diagnostic-source">Sources : SPENGMD LTE/NR, CGEQOSRDP et CEREG. Aucun verrou radio ni mode de diagnostic persistant n’est activé.</div>
+                    </section>
+                </div>
+            </section>
+
+            <section class="page" id="page-system" aria-label="Système, batterie et températures" hidden>
+                <div class="system-layout">
+                    <section class="panel system-battery">
+                        <div class="section-heading compact">
+                            <div><p class="eyebrow">ALIMENTATION</p><h2>Batterie</h2></div>
+                            <span class="wifi-state-badge" id="batteryStatus">—</span>
+                        </div>
+                        <div class="battery-overview">
+                            <div class="battery-reading"><strong id="batteryCapacity">—</strong><span>%</span></div>
+                            <div class="battery-track" role="img" aria-label="Niveau de batterie"><span id="batteryGaugeFill"></span></div>
+                        </div>
+                        <div class="system-metrics">
+                            <div><span>Autonomie estimée</span><strong id="batteryAutonomy">—</strong></div>
+                            <div><span>Tension</span><strong id="batteryVoltage">—</strong></div>
+                            <div><span>Courant</span><strong id="batteryCurrent">—</strong></div>
+                            <div><span>Puissance</span><strong id="batteryPower">—</strong></div>
+                            <div><span>Charge / décharge</span><strong id="batteryFlow">—</strong></div>
+                            <div><span>Santé</span><strong id="batteryHealth">—</strong></div>
+                            <div><span>Charge disponible</span><strong id="batteryCharge">—</strong></div>
+                            <div><span>Température batterie</span><strong id="batteryTemp">—</strong></div>
+                        </div>
+                        <form class="charge-limit-form" id="chargeLimitForm">
+                            <div class="charge-limit-heading">
+                                <label for="chargeLimitInput">Limite de charge</label>
+                                <output id="chargeLimitValue" for="chargeLimitInput">100 %</output>
+                            </div>
+                            <div class="charge-limit-controls">
+                                <input id="chargeLimitInput" type="range" min="0" max="100" step="1" value="100" aria-label="Limite de charge en pourcentage">
+                                <button class="save-button" id="chargeLimitApply" type="submit">Appliquer</button>
+                            </div>
+                            <p class="section-description" id="chargeLimitNote">100 % : charge complète. La protection thermique reste prioritaire.</p>
+                            <p class="form-message" id="chargeLimitMessage" role="status"></p>
+                        </form>
+                        <p class="section-description" id="autonomyNote">L’estimation utilise uniquement une décharge mesurée et exploitable.</p>
+                    </section>
+                    <section class="panel thermal-panel">
+                        <div class="section-heading compact">
+                            <div><p class="eyebrow">CAPTEURS THERMIQUES</p><h2>Températures</h2></div>
+                            <span class="count-badge subtle" id="thermalHottest">—</span>
+                        </div>
+                        <div class="thermal-grid">
+                            <article><span>SoC</span><strong class="thermal-value" id="tempSoc">—</strong><small>°C</small></article>
+                            <article><span>CPU</span><strong class="thermal-value" id="tempCpu">—</strong><small>°C</small></article>
+                            <article><span>GPU Mali</span><strong class="thermal-value" id="tempGpu">—</strong><small>°C</small></article>
+                            <article><span>Modem 5G</span><strong class="thermal-value" id="tempNr">—</strong><small>°C</small></article>
+                            <article><span>Modem LTE</span><strong class="thermal-value" id="tempLte">—</strong><small>°C</small></article>
+                            <article><span>Charge</span><strong class="thermal-value" id="tempCharger">—</strong><small>°C</small></article>
+                            <article><span>Carte</span><strong class="thermal-value" id="tempBoard">—</strong><small>°C</small></article>
+                            <article><span>Batterie</span><strong class="thermal-value" id="tempBattery">—</strong><small>°C</small></article>
+                        </div>
+                        <p class="section-description thermal-note">L’alarme se déclenche à 85 °C sur le SoC ou 50 °C sur la batterie. Les capteurs internes sont plus sensibles que la température du boîtier.</p>
+                        <div class="usb-pd-block">
+                            <div class="section-heading compact">
+                                <div><p class="eyebrow">USB-C</p><h2>Power Delivery</h2></div>
+                                <span class="wifi-state-badge" id="usbPdState">—</span>
+                            </div>
+                            <div class="system-metrics">
+                                <div><span>Rôle USB</span><strong id="usbPdDataRole">—</strong></div>
+                                <div><span>Rôle d’alimentation</span><strong id="usbPdPowerRole">—</strong></div>
+                                <div><span>Chargeur détecté</span><strong id="usbChargerType">—</strong></div>
+                                <div><span>Révision PD</span><strong id="usbPdRevision">—</strong></div>
+                                <div><span>Contrat actif</span><strong id="usbPdContract">—</strong></div>
+                                <div><span>Entrée autorisée</span><strong id="usbPdInput">—</strong></div>
+                            </div>
+                            <div class="pd-offers" id="usbPdOffers" aria-label="Offres du chargeur"></div>
+                            <p class="section-description" id="usbPdNote">Lecture uniquement. La limite d’entrée n’est pas une mesure du courant réel.</p>
+                        </div>
                     </section>
                 </div>
             </section>

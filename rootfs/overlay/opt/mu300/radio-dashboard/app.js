@@ -2,6 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const number = (value, digits = 1) => value === null || value === undefined || Number.isNaN(Number(value)) ? "—" : Number(value).toFixed(digits);
+const validNumber = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
 const text = (id, value) => { byId(id).textContent = value === null || value === undefined || value === "" ? "—" : String(value); };
 const qualityNames = { excellent: "Excellent", good: "Bon", fair: "Correct", weak: "Faible", "very weak": "Très faible", unknown: "Inconnu" };
 const operatorStates = { current: "Actuel", available: "Disponible", forbidden: "Interdit", unknown: "Inconnu" };
@@ -10,6 +11,7 @@ const qciNames = {
     4: "GBR · streaming vidéo", 5: "Non-GBR · signalisation IMS", 6: "Non-GBR · priorité 6",
     7: "Non-GBR · priorité 7", 8: "Non-GBR · trafic standard", 9: "Non-GBR · priorité 9",
 };
+let chargeLimitDirty = false;
 
 function node(tag, className, value) {
     const element = document.createElement(tag);
@@ -258,6 +260,109 @@ function renderDiagnostics(cells, bearer) {
     text("diagTac", lte?.tac || "—");
 }
 
+function durationLabel(minutes) {
+    if (!Number.isFinite(Number(minutes)) || Number(minutes) <= 0) return "—";
+    const total = Math.round(Number(minutes));
+    const hours = Math.floor(total / 60);
+    const rest = total % 60;
+    return hours ? `${hours} h ${String(rest).padStart(2, "0")}` : `${rest} min`;
+}
+
+function chargeLimitDescription(limit, resume) {
+    if (limit === 0) return "Charge désactivée, sauf sous 5 % pour éviter une batterie vide. Le U30 peut rester alimenté par USB.";
+    if (limit === 100 && !validNumber(resume)) return "Charge jusqu’à 100 %. La protection thermique reste prioritaire.";
+    return `Arrêt à ${limit} %, reprise sous ${resume} %. La protection thermique reste prioritaire.`;
+}
+
+function thermalReading(id, value, battery = false) {
+    const element = byId(id);
+    text(id, validNumber(value) ? number(value, 1) : "—");
+    element.classList.toggle("warm", validNumber(value) && Number(value) >= (battery ? 40 : 70));
+    element.classList.toggle("hot", validNumber(value) && Number(value) >= (battery ? 45 : 85));
+}
+
+function renderSystem(system) {
+    const battery = system.battery || {};
+    const temperatures = system.temperatures || {};
+    const status = String(battery.status || "").toLowerCase();
+    const usbPresent = Boolean(system.usb_present);
+    const statusNames = { charging: "En charge", discharging: "Décharge", full: "Chargée", "not charging": "Pas de charge" };
+    text("batteryCapacity", battery.present ? number(battery.capacity, 0) : "—");
+    const capacity = Number(battery.capacity);
+    byId("batteryGaugeFill").style.width = battery.present && validNumber(battery.capacity) ? `${Math.max(0, Math.min(100, capacity))}%` : "0";
+    text("batteryStatus", battery.present ? `${statusNames[status] || battery.status || "Présente"}${usbPresent ? " · USB présent" : ""}` : "Non détectée");
+    byId("batteryStatus").classList.toggle("charging", status === "charging" || status === "full");
+    byId("batteryStatus").classList.toggle("discharging", status === "discharging");
+    text("batteryAutonomy", durationLabel(battery.autonomy_minutes));
+    text("batteryVoltage", validNumber(battery.voltage_v) ? `${number(battery.voltage_v, 3)} V` : "—");
+    text("batteryCurrent", validNumber(battery.current_ma) ? `${number(battery.current_ma, 1)} mA` : "—");
+    text("batteryPower", validNumber(battery.power_w) ? `${number(battery.power_w, 2)} W` : "—");
+    const flowNames = { charging: "En charge", discharging: "En décharge", full: "Charge terminée", "not charging": "Pas de charge" };
+    const flow = battery.present ? flowNames[status] || "État inconnu" : "—";
+    text("batteryFlow", `${flow}${usbPresent ? " · USB présent" : ""}`);
+    text("batteryChipLabel", battery.present ? `${number(battery.capacity, 0)} % · ${flow}${usbPresent ? " · USB" : ""}` : "Batterie —");
+    byId("batteryChip").classList.toggle("usb-present", usbPresent);
+    byId("batteryChip").title = battery.present ? `Batterie ${number(battery.capacity, 0)} % · ${flow}${usbPresent ? " · USB présent" : ""}${validNumber(battery.voltage_v) ? ` · ${number(battery.voltage_v, 3)} V` : ""}` : "Batterie non détectée";
+    text("batteryHealth", battery.present ? ({ good: "Bonne" }[String(battery.health || "").toLowerCase()] || battery.health || "—") : "—");
+    text("batteryCharge", validNumber(battery.charge_mah) ? `${Number(battery.charge_mah).toLocaleString("fr-FR")}${validNumber(battery.charge_full_mah) ? ` / ${Number(battery.charge_full_mah).toLocaleString("fr-FR")}` : ""} mAh` : "—");
+    text("batteryTemp", validNumber(battery.temp_c) ? `${number(battery.temp_c, 1)} °C` : "—");
+    const charge = system.charge_limit || {};
+    const configuredLimit = validNumber(charge.limit_percent) ? Math.max(0, Math.min(100, Number(charge.limit_percent))) : 100;
+    if (!chargeLimitDirty) byId("chargeLimitInput").value = String(configuredLimit);
+    const selectedLimit = Number(byId("chargeLimitInput").value);
+    const selectedResume = selectedLimit === configuredLimit && validNumber(charge.resume_percent)
+        ? Number(charge.resume_percent) : Math.max(5, selectedLimit - 5);
+    text("chargeLimitValue", `${selectedLimit} %`);
+    text("chargeLimitNote", chargeLimitDescription(selectedLimit, selectedResume));
+    byId("chargeLimitInput").disabled = !battery.present;
+    byId("chargeLimitApply").disabled = !battery.present;
+    if (!battery.present) {
+        text("autonomyNote", "Aucune batterie n’a été détectée.");
+    } else if (Number(battery.autonomy_minutes) > 0) {
+        text("autonomyNote", "Estimation d’après la charge restante et le courant de décharge actuel. Elle variera avec l’usage.");
+    } else if (status === "charging" || status === "full") {
+        text("autonomyNote", "La batterie est en charge : l’autonomie en décharge n’est pas estimée.");
+    } else {
+        text("autonomyNote", "Autonomie indisponible : la jauge ne fournit pas actuellement un courant de décharge exploitable.");
+    }
+
+    thermalReading("tempSoc", temperatures.soc);
+    thermalReading("tempCpu", temperatures.cpu);
+    thermalReading("tempGpu", temperatures.gpu);
+    thermalReading("tempNr", temperatures.modem_nr);
+    thermalReading("tempLte", temperatures.modem_lte);
+    thermalReading("tempCharger", temperatures.charger);
+    thermalReading("tempBoard", temperatures.board);
+    thermalReading("tempBattery", temperatures.battery, true);
+    const hottest = temperatures.hottest;
+    text("thermalHottest", hottest ? `Max ${number(hottest.value, 1)} °C · ${hottest.name.replace(/-thmzone$/, "")}` : "Aucun capteur");
+    byId("thermalBanner").hidden = !system.thermal_alarm;
+    text("thermalChipLabel", validNumber(temperatures.soc) ? `SoC ${number(temperatures.soc, 1)} °C` : "SoC —");
+    byId("thermalChip").classList.toggle("alarm", Boolean(system.thermal_alarm));
+    byId("thermalChip").title = system.thermal_alarm ? "ALERTE THERMIQUE : la protection est active" : "Température du SoC";
+    text("thermalAlertText", system.thermal_alarm ? `${hottest ? `Point chaud mesuré : ${number(hottest.value, 1)} °C. ` : ""}La protection thermique est active ; réduisez la charge de travail. La recharge peut être suspendue.` : "");
+
+    const pd = system.usb_pd || {};
+    const pdActive = Boolean(pd.enabled);
+    text("usbPdState", pdActive ? "Active" : pd.configured ? "Non liée" : "Désactivée");
+    byId("usbPdState").classList.toggle("on", pdActive);
+    const dataRoles = { device: "Device", host: "Host" };
+    const powerRoles = { sink: "Sink · reçoit", source: "Source · fournit" };
+    text("usbPdDataRole", dataRoles[pd.data_role] || pd.data_role || "—");
+    text("usbPdPowerRole", powerRoles[pd.power_role] || pd.power_role || "—");
+    text("usbChargerType", system.usb_charger_type || "—");
+    text("usbPdRevision", pd.revision ? `USB-PD ${pd.revision}` : "—");
+    const contract = pd.contract || {};
+    text("usbPdContract", validNumber(contract.voltage_v) && validNumber(contract.current_a)
+        ? `${number(contract.voltage_v, 1)} V · ${number(contract.current_a, 1)} A${contract.usb_type ? ` · ${contract.usb_type}` : ""}` : "—");
+    text("usbPdInput", validNumber(system.usb_input_limit_ma) ? `${number(Number(system.usb_input_limit_ma) / 1000, 1)} A max` : "—");
+    const offers = Array.isArray(pd.offers) ? pd.offers : [];
+    byId("usbPdOffers").replaceChildren(...offers.map((offer) => node("span", "pd-offer", offer)));
+    text("usbPdNote", pdActive
+        ? "Offres lues sur le partenaire via TCPM. Le courant du contrat est une autorisation, pas une mesure de consommation."
+        : "USB-PD désactivée : aucun contrat n’est lu. La limite d’entrée affichée n’est ni un contrat ni une mesure du courant réel.");
+}
+
 function render(state) {
     const network = state.network || {};
     const signal = state.signal || {};
@@ -287,6 +392,7 @@ function render(state) {
     renderCells("servingCells", serving, network.registered ? "Aucune cellule active décodée." : "Aucune cellule connectée.");
     renderCells("neighborCells", neighbors, "Aucune cellule voisine détectée.");
     renderDiagnostics(cells, state.bearer);
+    renderSystem(state.system || {});
 
     text("detailTechnology", network.connection || "—");
     const lte = serving.find((cell) => cell.rat === "lte");
@@ -481,13 +587,42 @@ byId("wifiForm").addEventListener("submit", async (event) => {
     }
 });
 
+byId("chargeLimitInput").addEventListener("input", () => {
+    chargeLimitDirty = true;
+    const limit = Number(byId("chargeLimitInput").value);
+    text("chargeLimitValue", `${limit} %`);
+    text("chargeLimitNote", chargeLimitDescription(limit, Math.max(5, limit - 5)));
+    byId("chargeLimitMessage").className = "form-message";
+    byId("chargeLimitMessage").textContent = "";
+});
+
+byId("chargeLimitForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const limit = Number(byId("chargeLimitInput").value);
+    byId("chargeLimitApply").disabled = true;
+    byId("chargeLimitMessage").className = "form-message";
+    text("chargeLimitMessage", "Application de la limite…");
+    try {
+        await postJson("/api/system/charge-limit", { limit });
+        if (Number(byId("chargeLimitInput").value) === limit) chargeLimitDirty = false;
+        byId("chargeLimitMessage").className = "form-message success";
+        text("chargeLimitMessage", `Limite réglée à ${limit} %. Le gestionnaire d’alimentation l’applique dans les prochaines secondes.`);
+    } catch (error) {
+        byId("chargeLimitMessage").className = "form-message error";
+        text("chargeLimitMessage", error.message);
+    } finally {
+        byId("chargeLimitApply").disabled = false;
+        setTimeout(fetchState, 1000);
+    }
+});
+
 document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => showPage(tab.dataset.page)));
 document.querySelectorAll("[data-page-link]").forEach((link) => link.addEventListener("click", (event) => {
     event.preventDefault();
     showPage(link.dataset.pageLink);
 }));
 window.addEventListener("hashchange", () => showPage(location.hash.slice(1), false));
-showPage(["radio", "diagnostics", "networks", "wifi"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "radio", false);
+showPage(["radio", "diagnostics", "system", "networks", "wifi"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "radio", false);
 
 
 byId("wifiClientForm").addEventListener("submit", async (event) => {
