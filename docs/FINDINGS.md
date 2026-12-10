@@ -12888,3 +12888,64 @@ radio dashboard healthy. `tests/test_usb_pd.py` covers the node hierarchy, VDO i
 option, module-load entry and the VDM-specific guard; `tests/test_radio_dashboard.py` has 23 passing tests for the
 power/dashboard work. Not checked: a monitor attached (HPD was low), an Ethernet cable, webcam or USB headset, and
 kernels other than 6.18.60.
+
+
+### 245. DPU1/DPTX on 6.18: a 1080p60 modeset and a display stack that comes back at boot
+
+**Status: checked on the U30 Air, Ubuntu 24.04, 6.18.60, with the powered dock of §244. `/dev/dri/card0`, `DP-1`,
+one primary plane and three overlays are created. Explicit 1080p60 timings allocate two framebuffers and reach
+`dpu run`. The display service repeats this after a real reboot. No physical monitor was attached: HPD stayed 0, so
+EDID, link training and visible pixels are still open.**
+
+**Source and scope.** `upstream/modules/sprd_display` contains the GPL ZTE/Unisoc display sources, ported to 6.18.
+The target is DPU1 + DPTX only, not the panel-less DPU0/DSI stack. The component match explicitly accepts
+`sprd,qogirn6pro-dpu1` and `sprd,dptx`; otherwise the master waits for DPU0/DSI devices that have no drivers. Two HDMI
+receptacles on a dock are not two independent outputs: this implementation exposes one `DP-1`, and MST was not tested.
+
+The main porting changes are: GEM object callbacks replace removed driver-global CMA hooks; atomic CRTC/plane helpers
+receive `struct drm_atomic_state`; `noop_llseek` and `FOP_UNSIGNED_OFFSET` are required to open the device; platform
+`remove()` returns void; `ioremap()` replaces `ioremap_nocache`; DP helpers move to `drm/display`; `class_create()`
+takes only a name; `const` rules are enforced for display modes and binary sysfs attributes; DPU0-only backlight and
+picture-enhancement sysfs code is excluded. `sprd_display_mode_to_videomode()` carries the small timing conversion
+because the running kernel does not export `drm_display_mode_to_videomode`. `build.sh` compiles the standard display
+helpers, `sprd-drm.ko` and `mu300-dp-enable.ko` against the prepared tree.
+
+**Type-C HPD without Unisoc extcon.** The old `sprd_dp_bind()` required `extcon_get_edev_by_phandle()`, which our
+mainline UMP9620 driver does not provide. The connector now uses the named software connector from patch 0020 and
+implements `drm_connector_funcs.oob_hotplug_event`. Mainline `typec_displayport` can therefore deliver its HPD event
+through `drm_connector_oob_hotplug_event()`. DPTX also sets `aux_dev.drm_dev` before `drm_dp_aux_register()`. The AUX
+channel-equalization delay receives the full DPCD capabilities array, as the 6.18 helper requires, not only the
+interval byte.
+
+**A real mmap crash and its cause.** An early VGA modeset caused a reset. Pstore showed `kernel BUG at
+mm/memory.c:2837` in `remap_pfn_range`, through `dma_direct_mmap` and `sprd_gem_object_mmap`. The new GEM object had
+an `.mmap` callback, so `drm_gem_mmap()` already called it; the old `sprd_gem_mmap()` wrapper called it a second
+time, and the second PTE insertion hit `BUG_ON(!pte_none)`. The file operations now use `drm_gem_mmap` directly and
+the PRIME wrapper calls `drm_gem_prime_mmap` directly. A following VGA test completed mode setting without a crash.
+This is recorded as a driver bug fixed, not as a thermal or power problem.
+
+**1080p memory without CONFIG_CMA.** Two 1920x1080 XRGB dumb buffers need 8,294,400 bytes each. Allocation returned
+`ENOMEM`: `/proc/meminfo` had no CMA and `/proc/config.gz` had `CONFIG_CMA=n`. The DT nevertheless reserves 48 MiB
+at `0xf0000000` as `cma_share`, reusable and `linux,cma-default`. `sprd_dma.c` implements the small per-device
+coherent-memory structure used by `kernel/dma/coherent.c`, attaches it to `display-subsystem` and releases it with the
+DRM device. It uses `phys_to_virt()` because this reusable region is linearly mapped RAM; `memremap()` correctly
+rejected it with "memremap attempted on ram". No kernel rebuild or boot-image change is needed. The driver log reads
+`using 48 MiB coherent display memory at 0x00000000f0000000`.
+
+**Planes and actual checks.** All four hardware layers were initially registered as PRIMARY, which produced
+`Must have as many primary planes as there are CRTCs, but have 4 primary planes and 1 CRTCs` in
+`drm_mode_config_validate`. Only layer 0 is primary now; the other three are overlays and registration is clean.
+`modetest -c` opens `Spreadtrum SoCs' DRM Driver` and lists connector 96, `DP-1`, encoder 95. With no EDID, custom
+timings are necessary: `96:1920,2008,2052,2200,1080,1084,1089,1125-60`. The log shows the 148.5 MHz pixel clock,
+`dpu run`, and `modetest -p` reports a 1920x1080 CRTC. VGA `640,656,752,800,480,490,492,525-60` was checked first.
+
+**Persistence.** `mu300-display-load` loads `mu300-dp-enable`, `drm_display_helper` and `sprd-drm` in that order;
+`sprd_drm` is blacklisted against earlier autoloading. `mu300-display.service` runs after modules-load, udev and
+`mu300-fixups`; `rootfs/assemble.sh` enables it. After installation and a real reboot, the coherent pool initialized
+at 4.27 s, DRM initialized at 4.27 s, the service was `active (exited)` and `modetest -c` again found DP-1. The same
+1080p60 modeset succeeded. USB-PD/DP Alt Mode from §244 remained active and the radio dashboard healthy. The desktop
+service is intentionally not enabled before a real monitor test.
+
+`tests/test_display.py` covers the build inputs, Type-C HPD and AUX changes, coherent pool, single-primary rule,
+file-operation flags, the two direct mmap paths and service order. The exact repository sources were also copied to a
+fresh directory on the U30 and built with `upstream/modules/sprd_display/build.sh` before installation.

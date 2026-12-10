@@ -1,0 +1,10 @@
+#!/bin/sh
+# DPTX must exist before the DRM master probes; typec_displayport and USB-PD come from mu300-fixups/modules-load.
+exec > /var/log/mu300-display-load.log 2>&1
+set -e
+for m in mu300-dp-enable drm_display_helper sprd-drm; do
+    echo "== $m"
+    modprobe "$m"
+done
+ls -la /dev/dri
+command -v modetest >/dev/null 2>&1 && modetest -c || true

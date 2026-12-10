@@ -1,31 +1,44 @@
-# USB-C DisplayPort / HDMI (5.4 kernel, experimental)
+# USB-C DisplayPort / HDMI on the U30 Air (6.18, experimental)
 
-The F50/MU300 device tree ships with the USB-PD block (`pd@e00`) and the DisplayPort controller (`dptx@31890000`)
-disabled, and ZTE's kernel config leaves the Unisoc display driver out. `kernel/build-display.sh` builds:
+The U30 Air can now negotiate DisplayPort Alt Mode and drive its DPU1/DPTX display pipeline. The supported path is
+**USB-C PD and VDM → Type-C DP Alt Mode → DPU1 → DPTX → DRM `DP-1`**. DPU0/DSI are not needed: this router has no
+internal panel. One `DP-1` connector is exposed; two receptacles on a dock are not two independent display pipes.
 
-- `sprd-drm.ko`: Unisoc DRM (DPU1 + DPTX; DPU0/DSI linked but disabled at runtime)
-- `sc27xx_pd.ko`: PMIC USB-PD PHY for the TCPM; the missing `connector` node is replaced by a dual-role software node
-- `mu300-dp-enable.ko`: marks PD/DPTX "okay" (and the panel-less DPU0/DSI "disabled") at runtime and creates the devices
+## Sources and build
 
-Install the modules (with `unisoc-iommu.ko` and `sprd_typec_displayport.ko` from the kernel build) in
-`/usr/lib/modules/<release>/display/`, blacklist autoloading of `sprd_drm` and `sc27xx_pd`, then `setup.sh` installs:
+- `upstream/patches/0020`: the UMP9620 Type-C connector and its local DFP_D/HBR3 DP mode.
+- `upstream/patches/0037`: optional VDM during SinkTxNG, required by the tested powered dock (Rp 1.5 A).
+- `upstream/modules/sprd_display`: ZTE/Unisoc DPU1/DPTX and DRM sources ported to 6.18, plus the coherent-memory pool.
+- `upstream/modules/mu300_dp_enable`: creates the disabled `dptx@31890000` platform device at runtime.
+- `rootfs/overlay/etc/modules-load.d/mu300-displayport.conf`: loads the mainline Type-C DP partner driver.
+- `rootfs/overlay/etc/systemd/system/mu300-display.service`: loads DPTX, helpers and DRM in the required order.
 
-- `mu300-display.service`: loads the stack in order at boot (`/dev/dri/card0`, connector `DP-1`)
-- `mu300-desktop.service`: labwc (Wayland) as `ubuntu` once a monitor is connected; the 5.4 kernel has no VT, so it
-  runs with `LIBSEAT_BACKEND=noop` and the pixman renderer
-- `mu300-hdmi-test`: color bars through `modetest` (stop the desktop first)
+Build against a prepared 6.18.60 tree:
 
-Packages: `libdrm-tests labwc foot waybar swaybg wlr-randr xwayland fonts-dejavu-core`.
+```sh
+K=/src/linux-6.18.60 O=/src/out-6.18.60 upstream/modules/sprd_display/build.sh
+```
 
-The adapter must use DisplayPort alternate mode (not DisplayLink). It occupies the only USB-C port, so power the
-device through the adapter's PD input and use the Wi-Fi hotspot for SSH.
+The output modules are `drm_display_helper.ko`, `mu300-dp-enable.ko` and `sprd-drm.ko`. Install them in
+`/lib/modules/<release>/extra`, run `depmod -a`, then install `mu300-display-load`, `mu300-display.service` and
+`mu300-display.conf`. `rootfs/assemble.sh` enables the service. `mu300-display-load` writes
+`/var/log/mu300-display-load.log`.
 
-## Status (2026-09-17): no image, USB-PD receives nothing
+The 48 MiB `/reserved-memory/cma_share@f00000000` region is used for coherent framebuffers. The running kernel has
+`CONFIG_CMA=n`, so the driver creates the per-device coherent pool itself and uses its existing linear mapping. This
+avoids requiring a new kernel or boot image.
 
-- The DRM side works (`/dev/dri/card0`, connector `DP-1`), but DisplayPort alternate mode needs a USB-PD contract
-  and the PMIC PD PHY never reports a received message or RX interrupt: not from a dock, not from a PD charger, not
-  even with `sc27xx_pd` loaded from the initramfs 2.3 s after kernel start (inside the source's Source_Capabilities
-  window). ZTE ships this node disabled and Android never uses PD on this product.
-- `sc27xx_pd` is patched to find the AON APB syscon (26 MHz sine driver for the PD PHY) and to suppress hard resets:
-  the device has no battery and a PD source drops VBUS on hard reset. Leave the services disabled.
-- `mu300-pd-log.service`: appends Type-C/PD/DP kernel messages per boot, for tests on a dock/charger.
+## Checks
+
+```sh
+modetest -c
+modetest -s 96:1920,2008,2052,2200,1080,1084,1089,1125-60 -v
+```
+
+The connector ID may differ; read it from `modetest -c`. The second command uses explicit CEA 1080p60 timings because
+a disconnected connector has no EDID mode list. `modetest -p` shows one primary plane and three overlays.
+
+**Checked on 6.18.60:** DP Alt Mode returns after reboot; `/dev/dri/card0` and `DP-1` are created; custom 1080p60
+allocates two framebuffers and reaches `dpu run` without a kernel warning or panic. **Not yet checked:** a physical
+monitor with HPD high, EDID and link training. HPD was 0 during the initial tests. The older 5.4 prototype in
+`kernel/build-display.sh` is not the implementation used here.
