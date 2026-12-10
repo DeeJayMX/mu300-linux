@@ -35,6 +35,8 @@ What changed from kano's version, and why:
 - Locking: every callback that touches the PD block holds the driver's lock; TCPM is called with it held only where
   TCPM merely queues (receive, transmit complete, hard reset).
 - Source PDO 5 V 400 mA (ZTE's own, from the board's connector node), sink 5 V 2 A, Rp default as a source.
+- The software connector has mainline's altmodes/displayport child: DFP_D, HBR3 and pin assignments C/D/E/F,
+  from Unisoc's sc27xx_alt_modes. TCPM can therefore pair the local mode with a dock's SVID ff01 and enter it.
 
 Kept from kano's version: the Type-C block's own state machine for attach, detach and the CC pin (open is not
 done: TCPM's port reset at start then does not drop a computer that is plugged in), the FIFO flushed after each
@@ -79,7 +81,7 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
  obj-$(CONFIG_TYPEC_MT6360)		+= tcpci_mt6360.o
 --- /dev/null
 +++ b/drivers/usb/typec/tcpm/ump9620-tcpc.c
-@@ -0,0 +1,971 @@
+@@ -0,0 +1,997 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The USB-C port of the Unisoc UMP9620 PMIC (ZTE U30 Air) as a port controller for TCPM: Type-C attach and detach,
@@ -122,11 +124,53 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
 +#include <linux/usb/pd.h>
 +#include <linux/usb/role.h>
 +#include <linux/usb/tcpm.h>
++#include <linux/usb/typec_dp.h>
 +#include <linux/workqueue.h>
 +
 +static bool enable;
 +module_param(enable, bool, 0644);
 +MODULE_PARM_DESC(enable, "drive the U30 Air's USB-C port with TCPM (experimental; default: off)");
++
++#define UMP9620_SINK_MAX_MA		2000	/* what the charger takes from a DCP */
++#define UMP9620_SOURCE_MA		400	/* ZTE's source PDO */
++
++/* ZTE's own source PDO (400 mA); as a sink 5 V only, at what the charger takes */
++static const u32 ump9620_src_pdo[] = {
++	PDO_FIXED(5000, UMP9620_SOURCE_MA, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP | PDO_FIXED_USB_COMM)
++};
++static const u32 ump9620_snk_pdo[] = {
++	PDO_FIXED(5000, UMP9620_SINK_MAX_MA, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP | PDO_FIXED_USB_COMM)
++};
++static const struct property_entry ump9620_connector_props[] = {
++	PROPERTY_ENTRY_STRING("power-role", "dual"),
++	PROPERTY_ENTRY_STRING("data-role", "dual"),
++	PROPERTY_ENTRY_STRING("try-power-role", "sink"),	/* the board's own connector node says so */
++	PROPERTY_ENTRY_U32_ARRAY("source-pdos", ump9620_src_pdo),
++	PROPERTY_ENTRY_U32_ARRAY("sink-pdos", ump9620_snk_pdo),
++	PROPERTY_ENTRY_U32("op-sink-microwatt", 5000 * UMP9620_SINK_MAX_MA),
++	{ }
++};
++
++/* DFP_D, HBR3 and the C/D/E/F pin assignments, as Unisoc's sc27xx_pd.c */
++static const struct property_entry ump9620_dp_props[] = {
++	PROPERTY_ENTRY_U16("svid", USB_TYPEC_DP_SID),
++	PROPERTY_ENTRY_U32("vdo", DP_CAP_CAPABILITY(DP_CAP_DFP_D) |
++				  (DP_CAP_SIGNALLING_HBR3 << 2) | DP_CAP_RECEPTACLE |
++				  ((BIT(DP_PIN_ASSIGN_C) | BIT(DP_PIN_ASSIGN_D) |
++				    BIT(DP_PIN_ASSIGN_E) | BIT(DP_PIN_ASSIGN_F)) << 8) |
++				  ((BIT(DP_PIN_ASSIGN_C) | BIT(DP_PIN_ASSIGN_D) |
++				    BIT(DP_PIN_ASSIGN_E) | BIT(DP_PIN_ASSIGN_F)) << 16)),
++	{ }
++};
++static const struct software_node ump9620_connector_node =
++	SOFTWARE_NODE("connector", ump9620_connector_props, NULL);
++static const struct software_node ump9620_altmodes_node =
++	SOFTWARE_NODE("altmodes", NULL, &ump9620_connector_node);
++static const struct software_node ump9620_dp_node =
++	SOFTWARE_NODE("displayport", ump9620_dp_props, &ump9620_altmodes_node);
++static const struct software_node * const ump9620_swnodes[] = {
++	&ump9620_connector_node, &ump9620_altmodes_node, &ump9620_dp_node, NULL
++};
 +
 +/* PMIC global registers */
 +#define UMP9620_MODULE_EN		0x2008
@@ -244,9 +288,6 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
 +#define EFUSE_DELTA_SHIFT		9
 +#define EFUSE_CC1_SHIFT			1
 +#define EFUSE_CC2_SHIFT			11
-+
-+#define UMP9620_SINK_MAX_MA		2000	/* what the charger takes from a DCP */
-+#define UMP9620_SOURCE_MA		400	/* ZTE's source PDO */
 +
 +struct ump9620_tcpc {
 +	struct device *dev;
@@ -865,9 +906,9 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
 +	usb_role_switch_put(data);
 +}
 +
-+static void ump9620_remove_swnode(void *data)
++static void ump9620_remove_swnodes(void *data)
 +{
-+	fwnode_remove_software_node(data);
++	software_node_unregister_node_group(data);
 +}
 +
 +static int ump9620_probe(struct platform_device *pdev)
@@ -877,20 +918,6 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
 +	struct ump9620_tcpc *u;
 +	struct extcon_dev *edev;
 +	int ret;
-+	/* ZTE's own source PDO (400 mA); as a sink 5 V only, at what the charger takes */
-+	const u32 src_pdo[] = { PDO_FIXED(5000, UMP9620_SOURCE_MA, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
-+					  PDO_FIXED_USB_COMM) };
-+	const u32 snk_pdo[] = { PDO_FIXED(5000, UMP9620_SINK_MAX_MA, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
-+					  PDO_FIXED_USB_COMM) };
-+	const struct property_entry props[] = {
-+		PROPERTY_ENTRY_STRING("power-role", "dual"),
-+		PROPERTY_ENTRY_STRING("data-role", "dual"),
-+		PROPERTY_ENTRY_STRING("try-power-role", "sink"),	/* the board's own connector node says so */
-+		PROPERTY_ENTRY_U32_ARRAY("source-pdos", src_pdo),
-+		PROPERTY_ENTRY_U32_ARRAY("sink-pdos", snk_pdo),
-+		PROPERTY_ENTRY_U32("op-sink-microwatt", 5000 * UMP9620_SINK_MAX_MA),
-+		{ }
-+	};
 +
 +	if (!enable) {
 +		dev_info(dev, "USB-C power delivery is off (experimental: mu300-usb pd on)\n");
@@ -953,11 +980,12 @@ the FIFO behind the first (the RX FIFO level is logged at debug level).
 +	ret = devm_add_action_or_reset(dev, ump9620_put_role, u->role_sw);
 +	if (ret)
 +		return ret;
-+	/* the connector of TCPM's own making, not the board's: no PPS, no other voltage than 5 V */
-+	u->connector = fwnode_create_software_node(props, NULL);
-+	if (IS_ERR(u->connector))
-+		return PTR_ERR(u->connector);
-+	ret = devm_add_action_or_reset(dev, ump9620_remove_swnode, u->connector);
++	/* the connector of TCPM's own making: 5 V only, plus the local DisplayPort alternate mode */
++	ret = software_node_register_node_group(ump9620_swnodes);
++	if (ret)
++		return ret;
++	u->connector = software_node_fwnode(&ump9620_connector_node);
++	ret = devm_add_action_or_reset(dev, ump9620_remove_swnodes, (void *)ump9620_swnodes);
 +	if (ret)
 +		return ret;
 +	ret = regmap_read(u->regmap, u->typec + TYPEC_EN, &u->saved_en);

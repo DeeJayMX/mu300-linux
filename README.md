@@ -73,7 +73,7 @@ them. If that is not acceptable to you, do not install it.
 | USB network | `192.168.77.1` | `192.168.78.1` (so both can be plugged into one computer) |
 | Tested | everything below | 5.4, 6.18 and 7.2: USB, Wi-Fi hotspot, Bluetooth, mobile data, VPN, LEDs |
 | Battery | - | level, voltage, current, temperature and charging state in `mu300-toolkit`, the `openwrt-luci` dashboard and `/sys/class/power_supply` on every kernel (mainline: `sc27xx-fgu`). Charging: on 5.4 by the vendor charger stack; on 6.18 and 7.3 by the `bq256xx` driver (from v2026.10.12; the mainline kernels of v2026.10.11 and older leave charging off). From v2026.10.20: a **charge limit** of 0-100 % (`sudo mu300-power charge-limit 80`, `CHARGE_TO` in the power settings, System > Power on the panel; charging stops at the limit and resumes 5 points below it, and the battery is never held under 5 %), and on the mainline kernels the **Type-C current** the port advertises is read, so a 1.5 A or 3 A port charges at up to 2 A instead of 500 mA |
-| USB host (OTG) | - (its USB port is its power supply) | `sudo mu300-usb host` with an OTG adapter: flash drives (FAT, exFAT), keyboards and mice, USB modems and Ethernet adapters, with 5 V from the battery; `sudo mu300-usb device` back to the computer (the default at every boot). Mainline kernels; HDMI through USB-C adapters does not work. **Experimental:** `sudo mu300-usb pd on` lets USB-C power delivery choose the roles (an OTG adapter: host by itself; a PD dock with its charger: charging, and `mu300-usb host` asks it for the host role); off by default (FINDINGS 150) |
+| USB host (OTG) | - (its USB port is its power supply) | `sudo mu300-usb host` with an OTG adapter: flash drives (FAT, exFAT), keyboards and mice, USB modems and Ethernet adapters, with 5 V from the battery; `sudo mu300-usb device` back to the computer (the default at every boot). Mainline kernels. **Experimental:** `sudo mu300-usb pd on` lets USB-C power delivery choose the roles (an OTG adapter: host by itself; a PD dock with its charger: charging, and `mu300-usb host` asks it for the host role); off by default (FINDINGS 150). A compatible powered dock can also negotiate **DisplayPort Alt Mode** on 6.18 (FINDINGS 244); there is no HDMI picture yet because DPU1/DPTX are not ported |
 | SD card | the Linux filesystem can live on a card instead of the internal storage (see [Install](#install)) | no card slot |
 | Buttons | power: held 3 s shuts down | power: a short press wakes the LEDs (they go dark after 60 s), held 3 s shuts down; the Wi-Fi key switches the hotspot 2.4 / 5 GHz, held 3 s turns it off or on |
 | NFC | - | a phone held to the device joins the hotspot, as with ZTE's firmware: `sudo mu300-nfc` shows the tag, `wifi` writes the hotspot's name and password (again at every hotspot start), `url https://...` or `text ...` anything else, `clear` empties it, `on`/`off` is the NFC switch of ZTE's web interface (kept in the tag) |
@@ -146,8 +146,8 @@ trying it costs you the server.
 * **Android stays.** Only one of the two runs at a time, and a reboot switches between them (`mu300-next-boot
   android`, or `su -c mu300-linux` from Android).
 * **The hardware stays what it is**, under either system:
-  * no screen output: HDMI over USB-C does not work (the power-delivery chip never answers), so it is a headless
-    machine you use over SSH or the web interface;
+  * no screen output yet: the U30 Air can negotiate DisplayPort Alt Mode with a powered USB-C dock on 6.18, but its
+    DPU1/DPTX display drivers are not ported, so it remains a headless machine you use over SSH or the web interface;
   * no speaker or microphone; voice calls are not supported;
   * about 1.4 GB of RAM, because the modem firmware reserves most of the rest. Compressed swap in RAM (zram, half the
     RAM, lz4) is on by default and stretches it; `sudo mu300-zram off` turns it off.
@@ -1107,7 +1107,7 @@ Like the installer, it offers to reboot the device from Linux into Android first
 | U30 Air: battery, buttons, NFC, USB host | ✅ battery readings on every kernel; charging on every kernel (mainline from v2026.10.12), a charge limit and the Type-C charging current from v2026.10.20 (see [Supported devices](#supported-devices)); USB host on mainline only, also while on outside power |
 | Web panels | ✅ OpenWrt: LuCI, and the MU300 control panel on `openwrt-luci` (with a terminal in the browser); Ubuntu: Cockpit with an MU300 page as the panel extra; adb to Linux over USB on both (off by default) |
 | Back to Android, automatic rollback | ✅ |
-| Screen output (HDMI over USB-C) | ✗ the USB-C power chip never answers, so no display |
+| Screen output (HDMI over USB-C) | ✗ DisplayPort Alt Mode is negotiated on the U30 Air with a powered dock on 6.18; DPU1/DPTX are not ported, so no picture yet |
 | Sound | No built-in speaker or microphone. USB audio drivers remain available, untested here |
 
 ## How it works, in short

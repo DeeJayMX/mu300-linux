@@ -1,0 +1,57 @@
+usb: typec: tcpm: optionally allow VDM while SinkTxNG
+
+A powered U30 Air dock negotiated 5 V / 1.4 A and presented Rp 1.5 A. With a PD 3.0 explicit contract mainline
+therefore refused every sink-initiated atomic message except resets ("Sink TX No Go"), including Discover Identity.
+The dock nevertheless answered structured VDM correctly when those messages were allowed through: identity, SVID
+ff01, DisplayPort mode 1, Enter Mode, Status Update and Configure all completed. Unisoc's own TCPM does not impose
+this restriction either.
+
+Keep mainline's default. With allow_sink_tx_ng_vdm=1, only the VDM atomic message sequences are exempted; power,
+role and other atomic messages still observe SinkTxNG. The U30 Air's modprobe configuration enables the option for
+its known powered-dock compatibility case. tcpm_vdm_ams_type() tests the message being started: the existing
+tcpm_vdm_ams() tests port->ams, which is still NONE_AMS at the admission check.
+
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -32,2 +32,7 @@
+ #include <uapi/linux/sched/types.h>
+ 
++static bool allow_sink_tx_ng_vdm;
++module_param(allow_sink_tx_ng_vdm, bool, 0644);
++MODULE_PARM_DESC(allow_sink_tx_ng_vdm,
++		 "allow structured VDM sequences while the source requests SinkTxNG (default: off)");
++
+@@ -1935,9 +1941,9 @@
+-static bool tcpm_vdm_ams(struct tcpm_port *port)
++static bool tcpm_vdm_ams_type(enum tcpm_ams ams)
+ {
+-	switch (port->ams) {
++	switch (ams) {
+ 	case DISCOVER_IDENTITY:
+ 	case SOURCE_STARTUP_CABLE_PLUG_DISCOVER_IDENTITY:
+ 	case DISCOVER_SVIDS:
+ 	case DISCOVER_MODES:
+ 	case DFP_TO_UFP_ENTER_MODE:
+ 	case DFP_TO_UFP_EXIT_MODE:
+@@ -1970,6 +1976,11 @@
+ 	return true;
+ }
+ 
++static bool tcpm_vdm_ams(struct tcpm_port *port)
++{
++	return tcpm_vdm_ams_type(port->ams);
++}
++
+ static bool tcpm_ams_interruptible(struct tcpm_port *port)
+ {
+ 	switch (port->ams) {
+@@ -2608,7 +2620,8 @@
+ 		if (port->negotiated_rev >= PD_REV30 &&
+ 		    !tcpm_sink_tx_ok(port) &&
+ 		    ams != SOFT_RESET_AMS &&
+-		    ams != HARD_RESET) {
++		    ams != HARD_RESET &&
++		    (!allow_sink_tx_ng_vdm || !tcpm_vdm_ams_type(ams))) {
+ 			port->upcoming_state = INVALID_STATE;
+ 			tcpm_log(port, "Sink TX No Go");
+ 			return -EAGAIN;

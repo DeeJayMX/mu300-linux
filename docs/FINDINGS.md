@@ -2645,8 +2645,8 @@ before. Two things the vendor stack does elsewhere:
 
 A Logitech receiver (HID) and a flash drive (FAT, mounted and read) worked through a USB-C adapter under 6.18 and
 7.2. The drive read at ~3 MB/s with or without the PHY's host settings; it is an old stick, not yet compared
-elsewhere. HDMI through the same adapter needs DisplayPort alternate mode over USB-C, which this project has on
-neither kernel.
+elsewhere. HDMI through the same adapter needs DisplayPort alternate mode over USB-C, which this project had on
+neither kernel. **Update 2026-12-10:** the U30 Air now negotiates it on 6.18 (§244); DPU1/DPTX are still missing.
 
 Two restarts during these tests, both about 600 s after boot, were not the USB: `mu300-update` keeps the device
 segment of whatever image is in boot_b, and boot_b held a `--trial-guard 600` experiment - so every boot restarted
@@ -12829,3 +12829,62 @@ and connected again later; first pairings worked; BR/EDR to an iPhone worked as 
 unit's LE link and its GATT exchange again within a second after boot, and BR/EDR to the iPhone.
 **Not checked:** 7.3 (both patches apply to 7.3.1; not built for it here), a bonded LE peer with an IRK
 (0035's path), Ubuntu, the U30 Air and the V50.
+
+
+### 244. U30 Air powered docks: live USB-PD data and DisplayPort Alt Mode
+
+**Status: checked on the U30 Air, Ubuntu 24.04, 6.18.60, with a powered Genesys Logic / ASIX USB-C dock. DisplayPort
+Alt Mode comes back after a real reboot. There is no HDMI picture yet: DPU1/DPTX are not ported.**
+
+**Power and the radio dashboard.** The System page has a Power Delivery section and the top-level battery card shows
+USB presence. The dashboard reads the UMP9620 TCPM port specifically (never the `sc27xx-typec` detection-only port),
+its roles and revision, the active contract from `tcpm-source-psy-*`, and the partner's PDOs from
+`usb_power_delivery/source-capabilities`. Values with units such as `5000mV` and `2400mA` are parsed as such. A PDO's
+current is the source's advertised allowance, never a measurement of the U30's consumption; no USB input-current
+reading is invented. Battery, charge state, SoC/battery temperatures, USB-PD and the thermal alarm are collected every
+second independently of modem AT commands, so a busy modem does not freeze the power display. The charge limit and its
+resume threshold remain editable; at 71 % with a 60 % limit, `Not charging` is the expected state.
+
+The direct PD charger identified itself as USB-PD 3.0 / Type-C 1.2 and offered 5 V 2.4 A, 9 V 2 A, 12 V 1.5 A and PPS
+5-11 V 2 A; the active contract was 5 V 2 A. The powered dock later offered 5 V 1.4 A, 9 V 1.4 A and 12 V 1.09 A, with
+a 5 V 1.4 A contract. Its Genesys Logic hubs and ASIX AX88179B Ethernet (`0b95:1790`) enumerate while the U30 is
+`data_role=host` and `power_role=sink`. The Ethernet initially binds `cdc_ncm`; selecting its vendor configuration 1
+binds the built-in native `ax88179_178a` driver instead. No Ethernet cable was attached in this test. All observed USB
+devices were at 480 Mb/s; the SuperSpeed root hub stayed empty.
+
+**The DP negotiation problem.** With the stock TCPM, the dock established an explicit PD 3.0 contract but presented Rp
+1.5 A. `tcpm_sink_tx_ok()` therefore rejected every sink-initiated AMS except resets. The debugfs log repeated
+`AMS DISCOVER_IDENTITY start` / `Sink TX No Go`; the partner revision stayed 0.0 and its identity VDOs stayed zero. This
+was not a dock that lacked PD or DP: allowing only structured VDM sequences through made Discover Identity, Discover
+SVIDs, Discover Modes, Enter Mode, Status Update and Configure all complete. Unisoc's own TCPM does not impose the
+SinkTxNG restriction either. The first experimental exemption appeared not to work because `tcpm_vdm_ams(port)` reads
+`port->ams`, still `NONE_AMS` at the admission check; the final patch tests the `ams` argument instead.
+
+`upstream/patches/0037` adds the **off-by-default** `tcpm.allow_sink_tx_ng_vdm` module parameter. When enabled it
+exempts only the VDM sequences, not power negotiation, role swaps or other AMS. The U30 Air opts in through
+`rootfs/overlay/etc/modprobe.d/mu300-usb-pd.conf`; other TCPM controllers keep mainline behavior.
+
+**The local mode must exist too.** Loading mainline's `typec_displayport` discovers the partner but cannot bind it
+without a compatible local mode. Patch 0020 now registers a named software-node hierarchy
+`connector -> altmodes -> displayport`. Its VDO is `0x003c3c46`: DFP_D, HBR3, receptacle, and C/D/E/F for both DFP_D
+and UFP_D pin-assignment fields, from Unisoc's `sc27xx_alt_modes`. Mainline's existing
+`typec_port_register_altmodes()` reads this node, so no Unisoc-specific displayport altmode fork is needed. The
+`FIELD_PREP` macro cannot initialize this static property entry; the HBR3 value uses its constant shift instead.
+`CONFIG_TYPEC_DP_ALTMODE=m` and `etc/modules-load.d/mu300-displayport.conf` provide the partner driver.
+
+The dock's identity answered `id_header=0x6c001d5c`, `cert_stat=0x000f4246`, `product=0x71020726`. It advertised SVID
+`ff01`, mode 1, VDO `0x000c0045`. The local and partner modes then both read `active=yes`; pin assignment is `C [D]`
+and `configuration` is `USB [sink]`. Here `sink` describes the partner (the display sink), which is why attempting to
+write `source` is correctly rejected: the U30 is the DP source. HPD and IRQ_HPD both read 0, so no monitor was detected
+in this test. **Alt Mode is only the USB-C negotiation; it is not evidence of pixels.** DPU1/DPTX, their DRM port and a
+monitor test are still required for HDMI output.
+
+**Checked:** both patches apply to a clean 6.18.60 tree; `tcpm.ko`, `ump9620-tcpc.ko` and `typec_displayport.ko`
+compile against the running kernel. Original modules are backed up on the test device in
+`/var/lib/mu300-displayport-backup/`. After installing the modules and configuration, a full PD off / module unload /
+module load / PD on sequence returned `allow_sink_tx_ng_vdm=Y`, local VDO `0x003c3c46`, partner VDO `0x000c0045`,
+`active=yes` and pin D. A real reboot then returned the same state at 34.78 s uptime, with host + sink roles and the
+radio dashboard healthy. `tests/test_usb_pd.py` covers the node hierarchy, VDO ingredients, kernel config, modprobe
+option, module-load entry and the VDM-specific guard; `tests/test_radio_dashboard.py` has 23 passing tests for the
+power/dashboard work. Not checked: a monitor attached (HPD was low), an Ethernet cable, webcam or USB headset, and
+kernels other than 6.18.60.

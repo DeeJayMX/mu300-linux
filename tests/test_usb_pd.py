@@ -67,6 +67,29 @@ class Static(unittest.TestCase):
             self.assertIn(f'\nCONFIG_{opt}=m\n', cfg)
         self.assertIn('blacklist ump9620_tcpc', (ROOT / 'rootfs/overlay/etc/modprobe.d/mu300-usb-pd.conf').read_text())
 
+    def test_displayport_altmode_and_the_sink_tx_ng_quirk(self):
+        for text in (
+            'SOFTWARE_NODE("connector", ump9620_connector_props, NULL)',
+            'SOFTWARE_NODE("altmodes", NULL, &ump9620_connector_node)',
+            'SOFTWARE_NODE("displayport", ump9620_dp_props, &ump9620_altmodes_node)',
+            'PROPERTY_ENTRY_U16("svid", USB_TYPEC_DP_SID)',
+            'DP_CAP_CAPABILITY(DP_CAP_DFP_D)',
+            'DP_CAP_SIGNALLING_HBR3',
+            'software_node_register_node_group(ump9620_swnodes)',
+        ):
+            self.assertIn(text, self.drv)
+        self.assertIn('\nCONFIG_TYPEC_DP_ALTMODE=m\n', (ROOT / 'upstream/mu300-mainline.config').read_text())
+        self.assertIn('options tcpm allow_sink_tx_ng_vdm=1',
+                      (ROOT / 'rootfs/overlay/etc/modprobe.d/mu300-usb-pd.conf').read_text())
+        self.assertEqual('typec_displayport',
+                         (ROOT / 'rootfs/overlay/etc/modules-load.d/mu300-displayport.conf').read_text().splitlines()[-1])
+
+        tcpm = (PATCHES / '0037-usb-typec-tcpm-allow-VDM-during-SinkTxNG-on-request.patch').read_text()
+        self.assertIn('static bool allow_sink_tx_ng_vdm;', tcpm)
+        self.assertIn('static bool tcpm_vdm_ams_type(enum tcpm_ams ams)', tcpm)
+        self.assertIn('(!allow_sink_tx_ng_vdm || !tcpm_vdm_ams_type(ams))', tcpm)
+        self.assertIn('return tcpm_vdm_ams_type(port->ams);', tcpm)
+
     def test_no_vconn_no_dummy_regulator_no_clock_off(self):
         self.assertIn('return on ? -EOPNOTSUPP : 0;', function(self.drv, 'ump9620_set_vconn'))
         self.assertIn('devm_regulator_get_optional(dev, "vbus")', self.drv)
